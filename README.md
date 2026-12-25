@@ -2,7 +2,12 @@
 
 一副 Sony WH-1000XM5，一台电脑，一部手机。用任意一端切换降噪、调整 EQ、查看听歌报告，另一端也能看到耳机确认过的设置。
 
-**Android 0.7.6** · **Windows 0.7.2** · [从源码运行](docs/BUILD.md) · [双端连接](desktop/WINDOWS.md#首次连接) · [流体云研究](docs/FLUID_CLOUD.md)
+**[下载 Android 0.7.6 APK](https://github.com/Qsualified/XM5-Connect/releases/download/v0.7.6/XM5-Connect-0.7.6-arm64-v8a.apk)** · [安装说明](#下载与安装) · [发行说明与校验](https://github.com/Qsualified/XM5-Connect/releases/tag/v0.7.6) · [Windows 0.7.2 源码运行](docs/BUILD.md#windows) · [流体云研究](docs/FLUID_CLOUD.md)
+
+Android 10 及以上 · ARM64 · 15.2 MiB。本次仅发布 Android 安装包。
+
+> [!IMPORTANT]
+> **已装调试版的用户请保留旧版，先确认数据。** 公开版沿用 `com.xm5.connect`，使用独立签名，无法覆盖调试版或与其共存。卸载旧版会清除本地应用数据，听歌记录、电量历史和协同配对可能丢失。
 
 <p align="center">
   <img src="docs/images/android.png" width="22%" alt="Android 我的设备页，耳机模型下方是降噪、电池、均衡器与媒体播放">
@@ -70,12 +75,16 @@ XM5 Connect 是独立开发的非官方伴侣应用，面向 **WH-1000XM5**。�
 
 **[阅读完整实验记录、截图对比与 OPPO 接入条件](docs/FLUID_CLOUD.md)**
 
-## 开始使用
+## 下载与安装
 
-1. 按[构建指南](docs/BUILD.md)运行 Android 或 Windows 端。仓库提供源码，暂未发布签名安装包或便携版。
-2. 先在系统蓝牙设置中配对耳机，再打开 XM5 Connect，选择耳机并等待状态回读。
-3. 需要双端协同时，将两端接入可互访的局域网。打开手机「菜单 → 电脑协同」和电脑「同步」，发现设备或扫码后，在两端核对配对码。
-4. 需要听歌报告、通知播报或胶囊时，再开启相应权限。只有已配对且正在协同的设备才能通过该协同连接交换数据。
+1. 在 Android 10 或更高版本的 ARM64 手机下载 [XM5 Connect 0.7.6](https://github.com/Qsualified/XM5-Connect/releases/download/v0.7.6/XM5-Connect-0.7.6-arm64-v8a.apk)。在 GitHub Release 页面手动下载时，选择名称以 `.apk` 结尾的文件。需要校验时可对照 [SHA256SUMS.txt](https://github.com/Qsualified/XM5-Connect/releases/download/v0.7.6/SHA256SUMS.txt)，[构建指南](docs/BUILD.md#校验公开版)列出了签名证书指纹。
+2. 打开 APK，按系统提示安装。若系统询问是否允许该浏览器或文件管理器安装未知应用，可临时允许，安装完成后关闭这项权限。若提示与旧包冲突，先核对签名和本地数据，确认能接受数据丢失后再卸载调试版。
+3. 在系统蓝牙设置中配对 WH-1000XM5。打开 XM5 Connect，按提示授予蓝牙相关权限，选择耳机并等待状态回读。Android 12 及以上通常显示为「附近的设备」，Android 10 和 11 扫描时可能需要位置权限。
+4. 听歌报告、通知播报和实况胶囊可按需开启。系统实况胶囊需要 Android 16 和厂商支持，具体表现见[流体云研究](docs/FLUID_CLOUD.md)。
+
+### 连接电脑（可选）
+
+Windows 端请[从源码运行](docs/BUILD.md#windows)。将两端接入可互访的局域网，打开手机「菜单 → 电脑协同」和电脑「同步」，发现设备或扫码后，在两端核对配对码。详见[双端连接说明](desktop/WINDOWS.md#首次连接)。
 
 ## 数据与适用范围
 
@@ -92,3 +101,9 @@ XM5 Connect 是独立开发的非官方伴侣应用，面向 **WH-1000XM5**。�
 | [desktop/](desktop) | Python、PySide6、Qt Quick 3D、Windows 音频与协同客户端 |
 | [design/](design) | GLB 模型、配色、设计规范和交互原型 |
 | [docs/](docs) | 构建流程、兼容性实验和应用截图 |
+
+## 许可证
+
+项目原创部分采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。该版本在 MIT 基础上增加了第 2 条限制，复制、修改或再分发前请阅读[许可全文](LICENSE)。[上游存档](https://github.com/the-shop/mitnc/blob/v1.1/versions/MITNC-1.0/LICENSE)保留了这一版本的条文。
+
+耳机模型及其衍生素材按[素材署名说明](design/assets/CREDITS.md)使用。第三方依赖保留各自的许可证，Android 包内附有[依赖清单及声明](android/app/src/main/assets/third-party/NOTICE.txt)和 [Apache 2.0 正文](android/app/src/main/assets/third-party/Apache-2.0.txt)。

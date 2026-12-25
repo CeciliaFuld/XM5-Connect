@@ -27,7 +27,6 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -61,6 +60,7 @@ android {
 }
 
 val stageAssets = tasks.register<Sync>("stageAssets") {
+    from("../../LICENSE")
     from("../../design/assets") {
         include("wh1000xm5.glb", "nc-ring.glb", "colorways.json", "*.webp", "CREDITS.md")
     }

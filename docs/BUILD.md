@@ -20,7 +20,33 @@ Set-Location android
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
-`./gradlew :app:assembleRelease` 可构建启用 R8 的版本。仓库里的本地 Release 配置仍使用开发机调试签名，不包含签名密钥。公开分发前需要配置自己的正式签名。覆盖旧版要求签名匹配，若不匹配，请先保留原安装和应用数据，避免直接卸载造成历史记录丢失。
+### 校验公开版
+
+下载 [Android 0.7.6 APK](https://github.com/Qsualified/XM5-Connect/releases/download/v0.7.6/XM5-Connect-0.7.6-arm64-v8a.apk) 与 [SHA256SUMS.txt](https://github.com/Qsualified/XM5-Connect/releases/download/v0.7.6/SHA256SUMS.txt) 后，在下载目录运行以下命令。第一条命令的结果应与校验文件中的 SHA-256 一致。第二条需要 Android SDK Build Tools 的 `apksigner` 在 PATH 中。
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\XM5-Connect-0.7.6-arm64-v8a.apk
+apksigner verify --verbose --print-certs .\XM5-Connect-0.7.6-arm64-v8a.apk
+```
+
+公开版的签名证书 SHA-256 指纹如下，核对 `Signer #1 certificate SHA-256 digest` 时可忽略大小写。
+
+```text
+c47a504756b730eb9031110e7d5e6b523ccf67583d3dbe8a59d69d8e2fe66377
+```
+
+APK 文件的 SHA-256 随版本变化。签名证书用于识别发布者。公开版和调试版包名相同、签名不同，不能直接互相覆盖。卸载会清除本机应用数据。
+
+### 自行构建 Release
+
+在 `android` 目录执行 `.\gradlew.bat :app:testReleaseUnitTest :app:assembleRelease`。Release 启用 R8，输出 `app/build/outputs/apk/release/app-release-unsigned.apk`。安装前请使用自己的密钥签名。下面的示例假设密钥库在仓库外，`apksigner` 会交互式提示输入密码。
+
+```powershell
+apksigner sign --ks "$HOME\.android\my-release.p12" --out .\xm5-local.apk .\app\build\outputs\apk\release\app-release-unsigned.apk
+apksigner verify --verbose --print-certs .\xm5-local.apk
+```
+
+请妥善备份自己的密钥，后续更新须使用匹配的签名。仓库和公开安装包均不包含发布私钥。
 
 ## Windows
 

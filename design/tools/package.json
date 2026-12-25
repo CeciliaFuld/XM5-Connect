@@ -2,7 +2,7 @@
   "name": "tools",
   "version": "1.0.0",
   "description": "Asset preparation tools for XM5 Connect",
-  "license": "ISC",
+  "license": "SEE LICENSE IN ../../LICENSE",
   "type": "commonjs",
   "dependencies": {
     "@gltf-transform/cli": "^4.5.1",

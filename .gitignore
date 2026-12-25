@@ -31,6 +31,9 @@ debug*.txt
 *.jks
 *.keystore
 *.p12
+*.dpapi
+*.idsig
+keystore.properties
 *.pfx
 *.pem
 *.key
