@@ -39,6 +39,10 @@ QMenu {padding:5px;}
 QMenu::item {padding:9px 22px; border-radius:8px;}
 QMenu::item:disabled {color:#8b8b93;}
 QMenu::item:checked {color:ACCENT;}
+QMenu#trayMenu::item {padding:8px 18px 8px 26px;}
+QMenu#trayMenu::indicator {left:8px; width:10px; height:10px; border:0; border-radius:5px; background:transparent;}
+QMenu#trayMenu::indicator:checked {background:ACCENT;}
+QMenu#trayMenu::indicator:checked:disabled {background:#8b8b93;}
 QMenu::separator {height:1px; background:#28282c; margin:4px 12px;}
 QPushButton#nav {border:none; padding:0; background:transparent; color:#9c9ca3;}
 QPushButton#nav:checked {background:#202024; color:#f2f2f4; border-radius:10px;}

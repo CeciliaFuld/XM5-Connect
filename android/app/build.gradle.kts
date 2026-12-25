@@ -14,8 +14,8 @@ android {
         minSdk = 29
         ndk { abiFilters += "arm64-v8a" }
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.7.6"
+        versionCode = 7
+        versionName = "0.7.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

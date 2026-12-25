@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.xm5.connect.model.EqPreset
+import com.xm5.connect.model.HeadphoneRepository
 import com.xm5.connect.model.HeadphoneState
 import org.json.JSONArray
 import org.json.JSONObject
@@ -20,6 +21,26 @@ internal data class Preset(
     fun matches(state: HeadphoneState) =
         if (builtin != null) state.eqPreset == builtin
         else state.eqPreset == EqPreset.MANUAL && state.eqBands + state.clearBass == curve
+
+    fun applyTo(repository: HeadphoneRepository, mark: (String?) -> Unit) {
+        if (builtin != null) {
+            mark(null)
+            repository.setEqPreset(builtin)
+        } else {
+            mark(id)
+            repository.setCustomEq(curve.take(5), curve.last(), useManual = true)
+        }
+    }
+}
+
+// Keep the picker's order even if the current preset has just been hidden.
+internal fun List<Preset>.nextVisibleAfter(currentId: String): Preset? {
+    val current = indexOfFirst { it.id == currentId }
+    for (offset in 1..size) {
+        val next = this[(current + offset) % size]
+        if (!next.hidden && next.id != currentId) return next
+    }
+    return null
 }
 
 /**
@@ -109,7 +130,8 @@ internal class EqLibrary private constructor(context: Context) {
         for ((id, record) in records) {
             if (!customId.matches(id) || record.optBoolean("deleted")) continue
             val curve = record.getJSONArray("curve")
-            items.add(Preset(id, record.getString("name"), curve = List(6) { curve.getInt(it) }))
+            items.add(Preset(id, record.getString("name"), curve = List(6) { curve.getInt(it) },
+                hidden = record.optBoolean("hidden")))
         }
         entries = items
         activeId = records[ACTIVE]?.optString("name")?.takeIf { it.isNotBlank() }
@@ -143,6 +165,12 @@ internal class EqLibrary private constructor(context: Context) {
     fun selected(state: HeadphoneState) =
         entries.firstOrNull { it.id == activeId && it.matches(state) }
             ?: entries.first { it.builtin == state.eqPreset }
+
+    @Synchronized
+    fun cycle(state: HeadphoneState, repository: HeadphoneRepository) {
+        val next = entries.nextVisibleAfter(selected(state).id) ?: return
+        next.applyTo(repository, ::mark)
+    }
 
     fun mark(id: String?) {
         if (activeId != id) change(JSONObject().put("id", ACTIVE).put("name", id.orEmpty()))

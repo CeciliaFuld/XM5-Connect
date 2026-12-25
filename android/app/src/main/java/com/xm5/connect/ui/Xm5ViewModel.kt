@@ -46,6 +46,7 @@ import com.xm5.connect.sync.LanSyncServer
 import com.xm5.connect.sync.LanSyncState
 import com.xm5.connect.ui.media.SystemMediaController
 import com.xm5.connect.ui.media.SystemMediaState
+import com.xm5.connect.ui.model.EqLibrary
 import com.xm5.connect.ui.model.labelZh
 import com.xm5.connect.voice.SoundCueStyle
 import com.xm5.connect.voice.TtsEngineOption
@@ -355,16 +356,8 @@ class Xm5ViewModel(application: Application) : AndroidViewModel(application) {
                 VoiceAnnouncerManager.setEnabled(!VoiceAnnouncerManager.config.value.enabled)
             }
             QuickAccessAction.CYCLE_EQ_PRESET -> {
-                if (!current.received(0x5600)) return
-                val cycleOrder = listOf(
-                    EqPreset.MANUAL,
-                    EqPreset.BASS_BOOST,
-                    EqPreset.VOCAL,
-                    EqPreset.BRIGHT,
-                    EqPreset.OFF
-                )
-                val nextIdx = (cycleOrder.indexOf(current.eqPreset) + 1) % cycleOrder.size
-                repository.setEqPreset(cycleOrder[nextIdx])
+                if (!current.received(0x5600) || lanSyncState.value.moving) return
+                EqLibrary.get(appContext).cycle(current, repository)
             }
             QuickAccessAction.TOGGLE_MULTIPOINT_LOCK -> {
                 val activeDevice = current.connectedDevices.firstOrNull { it.isPlayingAudio }

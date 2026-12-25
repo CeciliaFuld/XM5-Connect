@@ -393,13 +393,7 @@ class SceneRuleEngine internal constructor(
             level = rule.targetAmbientLevel.coerceIn(0, 20),
             focusOnVoice = rule.targetFocusOnVoice
         )
-        if (targetEq.builtin != null) {
-            markEq(null)
-            repository.setEqPreset(targetEq.builtin)
-        } else {
-            markEq(targetEq.id)
-            repository.setCustomEq(targetEq.curve.take(5), targetEq.curve.last(), useManual = true)
-        }
+        targetEq.applyTo(repository, markEq)
 
         rule.enableSpeakToChat?.let { stcEnabled ->
             val current = repository.state.value

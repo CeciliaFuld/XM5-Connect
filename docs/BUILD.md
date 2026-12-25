@@ -22,11 +22,13 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
 
 ### 校验公开版
 
-下载 [Android 0.7.6 APK](https://github.com/Qsualified/XM5-Connect/releases/download/v0.7.6/XM5-Connect-0.7.6-arm64-v8a.apk) 与 [SHA256SUMS.txt](https://github.com/Qsualified/XM5-Connect/releases/download/v0.7.6/SHA256SUMS.txt) 后，在下载目录运行以下命令。第一条命令的结果应与校验文件中的 SHA-256 一致。第二条需要 Android SDK Build Tools 的 `apksigner` 在 PATH 中。
+Android 0.7.7 沿用 0.7.6 公开版的签名证书，版本代码升至 7。两个版本的运行时依赖相同，APK 中的 `assets/third-party/NOTICE.txt` 沿用 0.7.6 的依赖清单。应用版本以 Android 包信息为准。
+
+下载 [Android 0.7.7 APK](https://github.com/Qsualified/XM5-Connect/releases/download/v0.7.7/XM5-Connect-0.7.7-arm64-v8a.apk) 与 [SHA256SUMS.txt](https://github.com/Qsualified/XM5-Connect/releases/download/v0.7.7/SHA256SUMS.txt) 后，在下载目录运行以下命令。第一条命令的结果应与校验文件中的 SHA-256 一致。第二条需要 Android SDK Build Tools 的 `apksigner` 在 PATH 中。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\XM5-Connect-0.7.6-arm64-v8a.apk
-apksigner verify --verbose --print-certs .\XM5-Connect-0.7.6-arm64-v8a.apk
+Get-FileHash -Algorithm SHA256 .\XM5-Connect-0.7.7-arm64-v8a.apk
+apksigner verify --verbose --print-certs .\XM5-Connect-0.7.7-arm64-v8a.apk
 ```
 
 公开版的签名证书 SHA-256 指纹如下，核对 `Signer #1 certificate SHA-256 digest` 时可忽略大小写。
@@ -85,4 +87,4 @@ py -3.13 -m http.server 8000 --bind 127.0.0.1 --directory design
 
 ## 验证范围
 
-首次公开的源码快照通过 Android 100 项单元测试及 Debug、Release 构建，Windows 通过 61 项单元测试。验证使用已有的本机依赖缓存与 Windows 虚拟环境，未在全新 Windows 系统上安装便携版。测试无法代替不同固件、蓝牙驱动和 Android 后台策略下的实机验证。
+Android 0.7.7 的同一套 103 项单元测试在 Debug 和 Release 配置下均通过，Release 构建和 APK 签名校验通过。Windows 0.7.3 通过 62 项单元测试。另在 realme GT6 上验证了流体云返回应用、EQ 切换与回读，在 Windows 上验证了托盘唤出窗口和双端自动重连。其他系统、固件和蓝牙驱动的表现可能不同。

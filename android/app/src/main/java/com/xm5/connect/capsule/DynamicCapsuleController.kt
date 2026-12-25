@@ -8,10 +8,12 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.Settings
+import androidx.compose.runtime.snapshotFlow
 import androidx.core.content.ContextCompat
 import com.xm5.connect.model.AmbientSoundMode
 import com.xm5.connect.model.ConnectionState
 import com.xm5.connect.model.HeadphoneState
+import com.xm5.connect.ui.model.EqLibrary
 import com.xm5.connect.voice.VoiceAnnouncerManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
@@ -304,6 +307,15 @@ object DynamicCapsuleController {
         _headphoneState.value = stateFlow.value
 
         stateCollectorJob = scope.launch {
+            // Two named curves can have identical values and share the MANUAL hardware slot.
+            appContext?.let { context ->
+                val library = EqLibrary.get(context)
+                launch {
+                    snapshotFlow { library.entries to library.activeId }.drop(1).collect {
+                        if (_headphoneState.value.canControl(0x5600)) syncNativeCapsuleIfActive()
+                    }
+                }
+            }
             stateFlow.collect { state ->
                 val previous = _headphoneState.value
                 val previousConnection = lastConnectionState
@@ -324,7 +336,8 @@ object DynamicCapsuleController {
                     previous.batteryLevel != state.batteryLevel || previous.isCharging != state.isCharging ||
                     previous.codec != state.codec || previous.colorway != state.colorway ||
                     previous.deviceName != state.deviceName ||
-                    previous.eqPreset != state.eqPreset || previous.received(0x5600) != state.received(0x5600)) {
+                    previous.eqPreset != state.eqPreset || previous.eqBands != state.eqBands ||
+                    previous.clearBass != state.clearBass || previous.received(0x5600) != state.received(0x5600)) {
                     // Refresh only when the visible controls change.
                     syncNativeCapsuleIfActive()
                 }

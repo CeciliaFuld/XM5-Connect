@@ -5,6 +5,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -17,6 +18,7 @@ import android.provider.Settings
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.xm5.connect.MainActivity
 import com.xm5.connect.R
 import com.xm5.connect.model.AmbientSoundMode
 import com.xm5.connect.model.HeadphoneState
@@ -260,7 +262,15 @@ object NativeLiveCapsuleManager {
         nm.createNotificationChannel(channel)
     }
 
-    // The system owns expansion. Only the two actions have PendingIntents.
+    // Let SystemUI expand the chip. Tapping the card body resumes the existing app task.
+    private fun openApp(context: Context): PendingIntent {
+        val launch = Intent.makeMainActivity(ComponentName(context, MainActivity::class.java))
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        return PendingIntent.getActivity(
+            context, 204, launch, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     private fun buildNativeLiveNotification(
         context: Context,
         state: HeadphoneState,
@@ -305,6 +315,7 @@ object NativeLiveCapsuleManager {
 
         return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_headset)
+            .setContentIntent(openApp(context))
             .setLargeIcon(CapsuleArt.get(context, state.colorway).model)
             .setContentTitle(title)
             .setContentText(text)
@@ -352,6 +363,7 @@ object NativeLiveCapsuleManager {
         val eqIcon = Icon.createWithResource(context, R.drawable.ic_eq_levels)
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(Icon.createWithBitmap(small))
+            .setContentIntent(openApp(context))
             .setLargeIcon(art.model)
             .setContentTitle(title)
             .setContentText(text)

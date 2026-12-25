@@ -299,6 +299,24 @@ class NativeWindowTests(unittest.TestCase):
             self.assertFalse(w.tray.isVisible())
             self.assertEqual(QSettings(self.path, QSettings.IniFormat).value("close"), "quit")
 
+    def test_tray_activates_after_popup_and_preserves_maximized_state(self):
+        window = self.window
+        window.showMaximized()
+        window.hide()
+        window.tray_click(QSystemTrayIcon.Trigger)
+        self.app.processEvents()
+        self.assertTrue(window.isVisible())
+        self.assertTrue(window.isMaximized())
+        window.showMinimized()
+        window.menu.actions()[0].trigger()
+        self.app.processEvents()
+        self.assertFalse(window.isMinimized())
+        self.assertTrue(window.isMaximized())
+        window.hide()
+        window.tray_click(QSystemTrayIcon.DoubleClick)
+        self.app.processEvents()
+        self.assertTrue(window.isVisible())
+
     def test_tray_shortcuts_eq_and_unsupported_settings(self):
         replies = queue.Queue()
         settings = {0x6617:"010100010c", 0x5600:"a10608040a0f0e0c", 0xf60d:"020707",

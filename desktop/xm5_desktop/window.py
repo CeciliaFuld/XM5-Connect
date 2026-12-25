@@ -17,8 +17,8 @@ from .stage import BASE, PALETTES, Stage, Meter
 from .media_scenes import DesktopControls
 from .companion import state_signature, Companion, decode_packet, local_ip, query_for
 
-from PySide6.QtCore import Qt, QSettings, QTimer, Signal, QLockFile, QStandardPaths, QDir
-from PySide6.QtGui import QActionGroup, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import Qt, QRect, QSettings, QTimer, Signal, QLockFile, QStandardPaths, QDir
+from PySide6.QtGui import QActionGroup, QColor, QCursor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QSizePolicy, QButtonGroup, QFrame, QGridLayout,
     QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton,
@@ -68,6 +68,34 @@ def paired_headphones():
                     name = name.rstrip(b"\0").decode("utf-8", errors="replace")
                 if name.upper() == "WH-1000XM5":
                     yield ":".join(mac[j:j+2] for j in range(0, 12, 2)).upper()
+
+
+class TrayMenu(QMenu):
+    """Keep the popup clear of the tray icon, including in the overflow flyout."""
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        cursor = QCursor.pos()
+        screen = QApplication.screenAt(cursor)
+        if not screen:
+            return
+        bounds = screen.availableGeometry()
+        icon = self.parent().tray.geometry()
+        if not icon.contains(cursor):
+            # Windows can report the taskbar chevron instead of the hidden icon.
+            icon = QRect(0, 0, 36, 36)
+            icon.moveCenter(cursor)
+        gap = 6
+        above = icon.top() - gap - self.height()
+        below = icon.bottom() + gap + 1
+        if above >= bounds.top() or below + self.height() <= bounds.bottom() + 1:
+            x = icon.center().x() - self.width() // 2
+            y = above if above >= bounds.top() else below
+        else:
+            x = icon.right() + gap if icon.center().x() < bounds.center().x() else icon.left() - gap - self.width()
+            y = icon.center().y() - self.height() // 2
+        self.move(max(bounds.left(), min(x, bounds.right() - self.width() + 1)),
+                  max(bounds.top(), min(y, bounds.bottom() - self.height() + 1)))
 
 
 class Window(QMainWindow):
@@ -1121,8 +1149,12 @@ class Window(QMainWindow):
 
     def create_tray(self):
         self.tray = QSystemTrayIcon(self.windowIcon(), self)
-        self.menu = QMenu(self)
-        self.menu.addAction("打开 XM5 Connect", self.restore)
+        self.menu = TrayMenu(self)
+        self.menu.setObjectName("trayMenu")
+        self.menu.addAction("打开 XM5 Connect", self.open_from_tray)
+        self.tray_activation = QTimer(self)
+        self.tray_activation.setSingleShot(True)
+        self.tray_activation.timeout.connect(lambda: self.restore(from_tray=True))
         self.tray_link = self.menu.addAction("连接耳机", self.toggle_link)
         self.menu.addSeparator()
         group = QActionGroup(self)
@@ -1141,12 +1173,44 @@ class Window(QMainWindow):
 
     def tray_click(self, reason):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
-            self.restore()
+            self.open_from_tray()
 
-    def restore(self):
-        self.showNormal()
-        self.raise_()
-        self.activateWindow()
+    def open_from_tray(self):
+        # Let the tray popup finish releasing focus before activating the app.
+        self.menu.close()
+        self.tray_activation.start(0)
+
+    def restore(self, *, from_tray=False):
+        if self.ending:
+            return
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
+        self.show()
+        target = QApplication.activeModalWidget() or self
+        target.raise_()
+        target.activateWindow()
+        if from_tray and QApplication.platformName() == "windows":
+            self.activate_from_tray(target)
+
+    @staticmethod
+    def activate_from_tray(target):
+        user32 = ctypes.windll.user32
+        hwnd = ctypes.c_void_p(int(target.winId()))
+        # STARTUPINFO can hide the first native window even when Qt reports it visible.
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        elif not user32.IsWindowVisible(hwnd):
+            user32.ShowWindow(hwnd, 5)  # SW_SHOW
+        if user32.SetForegroundWindow(hwnd):
+            return
+        # Explorer may still own keyboard focus after closing the overflow flyout.
+        # Raise only on an explicit tray click, preserving geometry and normal z-order.
+        if not target.windowFlags() & Qt.WindowStaysOnTopHint:
+            keep_bounds = 0x0001 | 0x0002 | 0x0010 | 0x0200  # NOSIZE, NOMOVE, NOACTIVATE, NOOWNERZORDER
+            user32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, keep_bounds)  # HWND_TOPMOST
+            user32.SetWindowPos(hwnd, ctypes.c_void_p(-2), 0, 0, 0, 0, keep_bounds)  # HWND_NOTOPMOST
+        if not user32.SetForegroundWindow(hwnd):
+            QApplication.alert(target, 1500)
 
     def save_behavior(self):
         self.prefs.setValue("close", self.behavior.currentData())
@@ -1192,6 +1256,7 @@ class Window(QMainWindow):
         self.monitor.stop()
         self.save_pending_curve()
         self.stage.set_active(False)
+        self.tray_activation.stop()
         self.tray.hide()
         self.history.close()
         self.controls.timer.stop()
