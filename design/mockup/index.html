@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XM5 Connect · 写实风原型</title>
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+} }
+</script>
+<style>
+:root {
+  --bg: #0B0B0D; --surface: #141417; --surface-high: #1B1B1F; --hairline: rgba(255,255,255,.07);
+  --text: #F2F2F4; --text2: #9C9CA3; --muted: #5F5F66; --danger: #FF6B5E; --success: #5FD38A;
+  --accent: #E8E2D6; --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+  --ease: cubic-bezier(.2,.8,.2,1);
+  font-family: "Segoe UI Variable", "Segoe UI", Roboto, "MiSans", "Microsoft YaHei UI", sans-serif;
+  font-feature-settings: "tnum";
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: #050506; color: var(--text); min-height: 100vh; overflow: hidden; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+
+/* Toolbar (mockup only) */
+.toolbar { position: fixed; top: 0; left: 0; right: 0; height: 52px; display: flex; align-items: center; gap: 18px; padding: 0 20px;
+  background: #0e0e10; border-bottom: 1px solid var(--hairline); z-index: 10; font-size: 13px; color: var(--text2); }
+.toolbar b { color: var(--text); font-weight: 500; margin-right: 8px; }
+.tgroup { display: flex; gap: 4px; align-items: center; }
+.tbtn { padding: 6px 12px; border-radius: 999px; border: 1px solid var(--hairline); }
+.tbtn.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: var(--text); }
+.viewport { position: absolute; top: 52px; left: 0; right: 0; bottom: 0; overflow: hidden; }
+.scaler { position: absolute; left: 50%; top: 50%; transform-origin: center center; }
+body.disconnected .p-scroll .card, body.disconnected .w-panel .card { opacity: .45; pointer-events: none; filter: saturate(0); transition: all .4s var(--ease); }
+
+/* Shared building blocks */
+.stage-wrap { position: relative; overflow: hidden; }
+.stage-wrap::before { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse 55% 50% at 50% 48%, color-mix(in srgb, var(--accent) 9%, rgba(255,255,255,.06)) 0%, transparent 70%); transition: background .6s var(--ease); }
+.stage-wrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.stage-wrap canvas:active { cursor: grabbing; }
+.card { background: var(--surface); border: 1px solid var(--hairline); border-radius: 20px; padding: 18px; }
+.card.tap { cursor: pointer; transition: border-color .28s var(--ease); }
+.card.tap:hover { border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
+.card h3 { font-size: 15px; font-weight: 500; display: flex; justify-content: space-between; align-items: center; }
+.card h3 .chev { color: var(--muted); font-weight: 400; }
+.sub { font-size: 12.5px; color: var(--text2); margin-top: 4px; letter-spacing: .2px; }
+.display { font-size: 56px; font-weight: 200; line-height: 1; letter-spacing: -1px; }
+.display small { font-size: 20px; color: var(--text2); margin-left: 2px; }
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--surface-high); border-radius: 14px; padding: 4px; margin-top: 14px; }
+.seg button { padding: 10px 0; border-radius: 10px; font-size: 13.5px; color: var(--text2); transition: all .28s var(--ease); }
+.seg button.on { background: var(--accent); color: #0B0B0D; font-weight: 500; }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.chip { padding: 7px 13px; border-radius: 999px; font-size: 12.5px; border: 1px solid var(--hairline); color: var(--text2); }
+.chip.on { background: var(--accent-soft); color: var(--text); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.row { display: flex; justify-content: space-between; align-items: center; padding: 12px 0; border-top: 1px solid var(--hairline); font-size: 14px; }
+.row:first-of-type { border-top: 0; }
+.row span:last-child { color: var(--text2); }
+input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 4px; border-radius: 4px; background: var(--surface-high); margin: 14px 0 4px; }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); border: 4px solid var(--bg); box-shadow: 0 0 0 1px var(--accent); }
+.switch { width: 42px; height: 24px; border-radius: 12px; background: var(--surface-high); position: relative; transition: background .28s var(--ease); flex: none; }
+.switch::after { content: ""; position: absolute; width: 18px; height: 18px; border-radius: 50%; background: var(--text2); top: 3px; left: 3px; transition: all .28s var(--ease); }
+.switch.on { background: var(--accent); }
+.switch.on::after { left: 21px; background: #0B0B0D; }
+.dots { display: flex; gap: 10px; justify-content: center; }
+.dot { width: 18px; height: 18px; border-radius: 50%; border: 1px solid rgba(255,255,255,.18); outline: 2px solid transparent; outline-offset: 3px; transition: outline-color .28s var(--ease); }
+.dot.on { outline-color: var(--accent); }
+.status { font-size: 12.5px; color: var(--text2); display: flex; align-items: center; gap: 6px; justify-content: center; }
+.status i { width: 6px; height: 6px; border-radius: 50%; background: var(--success); }
+.status.off i { background: var(--muted); }
+.eq-svg { width: 100%; height: 90px; display: block; margin-top: 10px; }
+.bands { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-top: 8px; text-align: center; font-size: 11px; color: var(--muted); }
+.bands input { writing-mode: vertical-lr; direction: rtl; width: 4px; height: 110px; margin: 6px auto; }
+.ring-wrap { display: flex; align-items: center; gap: 20px; }
+.ring { width: 120px; height: 120px; flex: none; }
+.hidden { display: none !important; }
+
+/* ===== Android phone ===== */
+.phone { width: 392px; height: 848px; border-radius: 46px; background: var(--bg); border: 10px solid #1a1a1c; box-shadow: 0 0 0 1px #2a2a2e; position: relative; overflow: hidden; display: flex; flex-direction: column; }
+.p-status { height: 34px; display: flex; justify-content: space-between; align-items: center; padding: 0 26px; font-size: 13px; flex: none; }
+.p-status .punch { width: 12px; height: 12px; border-radius: 50%; background: #000; position: absolute; left: 50%; top: 11px; transform: translateX(-50%); }
+.p-top { height: 52px; display: flex; align-items: center; padding: 0 16px 0 20px; gap: 10px; flex: none; }
+.p-top .title { font-size: 19px; font-weight: 400; flex: 1; }
+.p-top .back { font-size: 22px; width: 32px; color: var(--text2); }
+.batt-chip { font-size: 12px; padding: 5px 10px; border-radius: 999px; background: var(--surface); border: 1px solid var(--hairline); color: var(--text2); }
+.p-stage { height: 300px; flex: none; transition: height .5s var(--ease); }
+.p-stage.compact { height: 240px; }
+.p-under { flex: none; padding: 4px 0 10px; display: grid; gap: 10px; }
+.p-scroll { flex: 1; overflow-y: auto; padding: 4px 16px 20px; display: grid; gap: 12px; align-content: start; scrollbar-width: none; }
+.p-nav { height: 64px; flex: none; display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--hairline); background: #0d0d0f; }
+.p-nav button { font-size: 11px; color: var(--muted); display: grid; place-items: center; gap: 2px; padding-top: 8px; }
+.p-nav button .ic { font-size: 18px; }
+.p-nav button.on { color: var(--text); }
+.p-nav button.on .ic { color: var(--accent); }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.media { display: flex; gap: 12px; align-items: center; }
+.cover { width: 48px; height: 48px; border-radius: 10px; background: linear-gradient(135deg, #3a3a40, #1b1b1f); flex: none; }
+.media .ctl { margin-left: auto; display: flex; gap: 14px; font-size: 18px; color: var(--text2); }
+
+/* ===== Desktop window ===== */
+.win { width: 1200px; height: 760px; background: var(--bg); border: 1px solid #2a2a2e; border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
+.w-title { height: 34px; display: flex; align-items: center; padding: 0 0 0 14px; font-size: 12px; color: var(--text2); border-bottom: 1px solid var(--hairline); flex: none; }
+.w-title .sp { flex: 1; }
+.w-title span.wc { width: 46px; text-align: center; color: var(--muted); }
+.w-body { flex: 1; display: grid; grid-template-columns: 200px 1fr 380px; min-height: 0; }
+.w-nav { border-right: 1px solid var(--hairline); padding: 18px 10px; display: flex; flex-direction: column; gap: 2px; }
+.w-brand { padding: 0 12px 18px; }
+.w-brand b { font-weight: 500; font-size: 15px; display: block; }
+.w-nav button { text-align: left; padding: 10px 12px; border-radius: 10px; font-size: 13.5px; color: var(--text2); display: flex; gap: 10px; align-items: center; transition: all .28s var(--ease); }
+.w-nav button .ic { width: 18px; text-align: center; color: var(--muted); }
+.w-nav button.on { background: var(--surface-high); color: var(--text); }
+.w-nav button.on .ic { color: var(--accent); }
+.w-nav .foot { margin-top: auto; padding: 12px; font-size: 12px; color: var(--muted); }
+.w-stage { position: relative; }
+/* Size the wrapper so the canvas fills the gap between the heading and status. */
+.w-stage .stage-wrap { position: absolute; inset: 80px 0 90px; }
+.w-stage .stage-wrap canvas {
+  -webkit-mask-image: linear-gradient(transparent, #000 10%, #000 90%, transparent); mask-image: linear-gradient(transparent, #000 10%, #000 90%, transparent); }
+.p-stage canvas { -webkit-mask-image: linear-gradient(#000 85%, transparent); mask-image: linear-gradient(#000 85%, transparent); }
+.w-stage.focus .w-overlay .dots { display: none; }
+.w-overlay { position: absolute; left: 0; right: 0; bottom: 26px; display: grid; gap: 12px; pointer-events: none; }
+.w-overlay > * { pointer-events: auto; }
+.w-stage .heading { position: absolute; top: 26px; left: 30px; }
+.w-stage .heading .h { font-size: 26px; font-weight: 300; }
+.w-panel { border-left: 1px solid var(--hairline); padding: 22px 20px; overflow-y: auto; display: grid; gap: 12px; align-content: start; scrollbar-width: thin; }
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <b>XM5 Connect 写实风原型</b>
+  <div class="tgroup" id="viewSwitch">
+    <button class="tbtn on" data-view="android">Android</button>
+    <button class="tbtn" data-view="desktop">桌面</button>
+  </div>
+  <div class="tgroup">连接状态 <button class="tbtn on" id="tConn">已连接</button></div>
+  <div class="tgroup">3D <button class="tbtn on" id="t3d">实时</button></div>
+  <span style="margin-left:auto">拖动模型可旋转 · 模型："Sony wh 1000xm5" by Angelica_Andreasson (CC-BY 4.0)</span>
+</div>
+
+<div class="viewport">
+  <!-- ANDROID -->
+  <div class="scaler" id="androidView">
+    <div class="phone">
+      <div class="p-status"><span>12:24</span><span class="punch"></span><span>5G ▮▮▮ 86%</span></div>
+      <div class="p-top">
+        <button class="back hidden" id="pBack">‹</button>
+        <div class="title" id="pTitle">WH-1000XM5</div>
+        <span class="batt-chip" id="pBattChip">▮ 82%</span>
+        <button style="color:var(--text2);font-size:20px">⋮</button>
+      </div>
+      <div class="stage-wrap p-stage" id="pStage"><canvas id="pCanvas"></canvas></div>
+      <div class="p-under" id="pUnder">
+        <div class="dots" data-colorways></div>
+        <div class="status" data-status><i></i><span>已连接 · LDAC · 智能手机</span></div>
+      </div>
+      <div class="p-scroll" id="pScroll"></div>
+      <div class="p-nav">
+        <button class="on"><span class="ic">◉</span>我的设备</button>
+        <button><span class="ic">◈</span>场景</button>
+        <button><span class="ic">✦</span>兴趣探索</button>
+        <button><span class="ic">≡</span>菜单</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- DESKTOP -->
+  <div class="scaler hidden" id="desktopView">
+    <div class="win">
+      <div class="w-title"><span>XM5 Connect</span><span class="sp"></span><span class="wc">—</span><span class="wc">☐</span><span class="wc">✕</span></div>
+      <div class="w-body">
+        <nav class="w-nav" id="wNav">
+          <div class="w-brand"><b>WH-1000XM5</b><div class="status" data-status style="justify-content:flex-start;margin-top:6px"><i></i><span>已连接</span></div></div>
+        </nav>
+        <section class="w-stage">
+          <div class="stage-wrap"><canvas id="wCanvas"></canvas></div>
+          <div class="heading"><div class="h" id="wHeading">声音</div><div class="sub" id="wSub">环境声音控制</div></div>
+          <div class="w-overlay">
+            <div class="dots" data-colorways></div>
+            <div class="status" data-status><i></i><span>已连接 · LDAC · 本机</span></div>
+          </div>
+        </section>
+        <aside class="w-panel" id="wPanel"></aside>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+import { createStage, COLORWAYS, DESKTOP_PRESETS } from './stage.js';
+
+const S = {
+  colorway: 'BLACK', mode: 'NC', ambient: 12, voice: false, connected: true, enabled: true,
+  battery: 82, eqPreset: '激昂', bands: [3, 1, 0, 2, 4], clearBass: 2,
+  pPage: 'home', wPage: 'sound', view: 'android',
+};
+const MODE_LABEL = { NC: '降噪', AMB: '环境声音', OFF: '关闭' };
+const EQ_PRESETS = ['关闭', '明亮', '激昂', '醇厚', '放松', '人声', '自定义 1'];
+const BAND_HZ = ['400', '1k', '2.5k', '6.3k', '16k'];
+
+const stages = {};
+const $ = s => document.querySelector(s);
+
+/* ---------- shared fragments ---------- */
+const seg = () => `<div class="seg">${Object.entries(MODE_LABEL).map(([k, v]) =>
+  `<button data-mode="${k}" class="${S.mode === k ? 'on' : ''}">${v}</button>`).join('')}</div>`;
+const modeSub = () => !S.connected ? '耳机未连接' : S.mode === 'NC' ? '已开启主动降噪'
+  : S.mode === 'AMB' ? `环境声音等级 ${S.ambient}${S.voice ? ' · 人声聚焦' : ''}` : '环境声音控制已关闭';
+
+function eqPath(w = 300, h = 90) {
+  const ys = S.bands.map(b => h / 2 - b * (h / 2 - 8) / 10);
+  const xs = S.bands.map((_, i) => 12 + i * (w - 24) / 4);
+  let d = `M0 ${ys[0]} L${xs[0]} ${ys[0]}`;
+  for (let i = 1; i < 5; i++) { const cx = (xs[i - 1] + xs[i]) / 2; d += ` C${cx} ${ys[i - 1]} ${cx} ${ys[i]} ${xs[i]} ${ys[i]}`; }
+  d += ` L${w} ${ys[4]}`;
+  return { d, fill: `${d} L${w} ${h} L0 ${h} Z` };
+}
+const eqSvg = () => { const p = eqPath(); return `<svg class="eq-svg" viewBox="0 0 300 90" preserveAspectRatio="none">
+  <defs><linearGradient id="eqg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".22"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>
+  <line x1="0" y1="45" x2="300" y2="45" stroke="rgba(255,255,255,.07)"/>
+  <path d="${p.fill}" fill="url(#eqg)"/><path d="${p.d}" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`; };
+const bandSliders = () => `<div class="bands">${S.bands.map((b, i) =>
+  `<div><input type="range" min="-10" max="10" value="${b}" data-band="${i}"><div>${BAND_HZ[i]}</div></div>`).join('')}</div>`;
+const ring = () => { const r = 52, c = 2 * Math.PI * r, col = S.battery <= 20 ? 'var(--danger)' : 'var(--accent)';
+  return `<svg class="ring" viewBox="0 0 120 120"><circle cx="60" cy="60" r="${r}" fill="none" stroke="var(--surface-high)" stroke-width="6"/>
+  <circle cx="60" cy="60" r="${r}" fill="none" stroke="${col}" stroke-width="6" stroke-linecap="round" stroke-dasharray="${c * S.battery / 100} ${c}" transform="rotate(-90 60 60)"/></svg>`; };
+const sw = (key, on) => `<button class="switch ${on ? 'on' : ''}" data-switch="${key}"></button>`;
+
+const ncBody = () => `${seg()}
+  <div class="${S.mode === 'AMB' ? '' : 'hidden'}">
+    <div class="sub" data-amblabel style="margin-top:16px">环境声音等级 · ${S.ambient}</div>
+    <input type="range" min="1" max="20" value="${S.ambient}" data-ambient>
+    <div class="row" style="border-top:0"><span>人声聚焦</span>${sw('voice', S.voice)}</div>
+  </div>`;
+const batteryBody = () => `<div class="ring-wrap">${ring()}<div>
+  <div class="display">${S.battery}<small>%</small></div><div class="sub">预计还可播放约 ${Math.round(S.battery * 0.3)} 小时（降噪开启）</div></div></div>`;
+const eqBody = () => `<div class="chips">${EQ_PRESETS.map(p => `<button class="chip ${p === S.eqPreset ? 'on' : ''}" data-preset="${p}">${p}</button>`).join('')}</div>
+  ${eqSvg()}${bandSliders()}
+  <div class="sub" style="margin-top:10px">Clear Bass · ${S.clearBass > 0 ? '+' : ''}${S.clearBass}</div>
+  <input type="range" min="-10" max="10" value="${S.clearBass}" data-clearbass>`;
+
+/* ---------- Android ---------- */
+const P_PAGES = {
+  home: { title: 'WH-1000XM5', preset: 'HERO' },
+  nc: { title: '环境声音控制', preset: 'NC' },
+  battery: { title: '电池', preset: 'BATTERY' },
+  eq: { title: '均衡器', preset: 'EQ' },
+};
+function renderAndroid() {
+  const pg = S.pPage;
+  $('#pTitle').textContent = P_PAGES[pg].title;
+  $('#pBack').classList.toggle('hidden', pg === 'home');
+  $('#pStage').classList.toggle('compact', pg !== 'home');
+  $('#pUnder').classList.toggle('hidden', pg !== 'home');
+  $('#pBattChip').classList.toggle('hidden', pg !== 'home');
+  let html = '';
+  if (pg === 'home') html = `
+    <div class="card"><h3 class="tap" data-go="nc" style="cursor:pointer">环境声音控制 <span class="chev">›</span></h3><div class="sub">${modeSub()}</div>${seg()}</div>
+    <div class="two">
+      <div class="card tap" data-go="battery"><h3>电池 <span class="chev">›</span></h3><div class="display" style="margin-top:14px;font-size:44px">${S.battery}<small>%</small></div><div class="sub">约 ${Math.round(S.battery * 0.3)} 小时</div></div>
+      <div class="card tap" data-go="eq"><h3>均衡器 <span class="chev">›</span></h3><div class="sub">${S.eqPreset} · Clear Bass ${S.clearBass > 0 ? '+' : ''}${S.clearBass}</div>${eqSvg()}</div>
+    </div>
+    <div class="card"><div class="media"><div class="cover"></div><div><div style="font-size:14px">夜に駆ける</div><div class="sub">YOASOBI · 智能手机</div></div><div class="ctl"><span>⏮</span><span style="color:var(--text)">⏸</span><span>⏭</span></div></div></div>
+    <div class="card tap"><h3>自适应声音控制 <span class="chev">›</span></h3><div class="sub">运行中 · 当前：步行</div></div>
+    <div class="card tap"><h3>所有设备设置 <span class="chev">›</span></h3><div class="sub">8 组完整参数：降噪、音质、连接、控制与系统</div></div>`;
+  if (pg === 'nc') html = `<div class="card"><h3>模式</h3><div class="sub">${modeSub()}</div>${ncBody()}</div>
+    <div class="card"><h3>智能免摘</h3><div class="row" style="border:0;padding-bottom:0"><span>开始说话时自动切换到环境声</span>${sw('stc', false)}</div></div>`;
+  if (pg === 'battery') html = `<div class="card">${batteryBody()}</div>
+    <div class="card"><h3>今日电量曲线</h3><svg class="eq-svg" viewBox="0 0 300 90" preserveAspectRatio="none"><path d="M0 8 L60 14 L120 30 L170 44 L230 60 L300 70" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/></svg><div class="sub">耗电速度正常 · 约每小时 3.3%</div></div>`;
+  if (pg === 'eq') html = `<div class="card"><h3>预设 <span class="sub" style="margin:0">${S.eqPreset}</span></h3>${eqBody()}</div>`;
+  $('#pScroll').innerHTML = html;
+  stages.android?.set({ preset: P_PAGES[pg].preset });
+}
+
+/* ---------- Desktop ---------- */
+const W_PAGES = {
+  sound: { ic: '◐', name: '声音', sub: '环境声音控制', preset: 'NC' },
+  eq: { ic: '≋', name: '均衡器', sub: '音质与 Clear Bass', preset: 'EQ' },
+  device: { ic: '▮', name: '设备', sub: '电池与系统信息', preset: 'BATTERY' },
+  connection: { ic: '⌁', name: '连接', sub: '蓝牙与多点连接', preset: 'HERO' },
+  prefs: { ic: '⚙', name: '偏好', sub: '外观与快捷键', preset: 'HERO' },
+  sync: { ic: '⇄', name: '同步', sub: '与手机局域网同步', preset: 'HERO' },
+};
+$('#wNav').insertAdjacentHTML('beforeend', Object.entries(W_PAGES).map(([k, p]) =>
+  `<button data-wpage="${k}"><span class="ic">${p.ic}</span>${p.name}</button>`).join('') + `<div class="foot">固件 2.5.1 · v0.2.0</div>`);
+
+function renderDesktop() {
+  const pg = S.wPage, P = W_PAGES[pg];
+  document.querySelectorAll('[data-wpage]').forEach(b => b.classList.toggle('on', b.dataset.wpage === pg));
+  $('.w-stage').classList.toggle('focus', P.preset !== 'HERO');
+  $('#wHeading').textContent = P.name; $('#wSub').textContent = P.sub;
+  let html = '';
+  if (pg === 'sound') html = `<div class="card"><h3>环境声音控制</h3><div class="sub">${modeSub()}</div>${ncBody()}</div>
+    <div class="card"><h3>智能免摘</h3><div class="row" style="border:0;padding-bottom:0"><span>开始说话时切换到环境声</span>${sw('stc', false)}</div></div>
+    <div class="card"><h3>全局快捷键</h3><div class="row"><span>降噪</span><span>Ctrl+Alt+N</span></div><div class="row"><span>环境声</span><span>Ctrl+Alt+Shift+A</span></div><div class="row"><span>关闭</span><span>Ctrl+Alt+Shift+O</span></div></div>`;
+  if (pg === 'eq') html = `<div class="card"><h3>均衡器 <span class="sub" style="margin:0">${S.eqPreset}</span></h3>${eqBody()}</div>
+    <div class="card"><h3>DSEE Extreme</h3><div class="row" style="border:0;padding-bottom:0"><span>AI 高音质还原</span>${sw('dsee', true)}</div></div>`;
+  if (pg === 'device') html = `<div class="card">${batteryBody()}</div>
+    <div class="card"><h3>设备信息</h3><div class="row"><span>型号</span><span>WH-1000XM5</span></div><div class="row"><span>固件</span><span>2.5.1</span></div><div class="row"><span>编解码器</span><span>LDAC</span></div><div class="row"><span>自动关机</span><span>摘下后关机</span></div></div>`;
+  if (pg === 'connection') html = `<div class="card"><h3>蓝牙</h3><div class="row"><span>状态</span><span>${S.connected ? '已连接' : '未连接'}</span></div><div class="row"><span>连接质量</span><span>声音质量优先</span></div><div class="row"><span>多点连接</span>${sw('mp', true)}</div></div>
+    <div class="card"><h3>已连接设备</h3><div class="row"><span>本机 (XM5-DEMO)</span><span style="color:var(--accent)">正在播放</span></div><div class="row"><span>realme GT6</span><span>待机</span></div></div>`;
+  if (pg === 'prefs') html = `<div class="card"><h3>外观</h3><div class="sub">耳机配色（强调色会跟着变）</div>
+      <div class="chips">${Object.entries(COLORWAYS).map(([k, c]) => `<button class="chip ${S.colorway === k ? 'on' : ''}" data-colorway="${k}">${c.name}</button>`).join('')}</div>
+      <div class="row" style="margin-top:12px"><span>3D 模型</span>${sw('3d', S.enabled)}</div></div>
+    <div class="card"><h3>行为</h3><div class="row"><span>关闭窗口时隐藏到托盘</span>${sw('tray', true)}</div><div class="row"><span>开机启动</span>${sw('boot', false)}</div></div>`;
+  if (pg === 'sync') html = `<div class="card"><h3>局域网同步</h3><div class="sub">用手机扫码配对，然后可以接管耳机控制</div>
+      <div style="width:140px;height:140px;margin:16px auto;border-radius:12px;background:repeating-conic-gradient(#f2f2f4 0 25%, #0B0B0D 0 50%) 0 0/14px 14px;opacity:.85"></div>
+      <div class="row"><span>已配对手机</span><span>realme GT6</span></div></div>`;
+  $('#wPanel').innerHTML = html;
+  stages.desktop?.set({ preset: P.preset });
+}
+
+/* ---------- global state sync ---------- */
+function renderShared() {
+  const c = COLORWAYS[S.colorway];
+  document.documentElement.style.setProperty('--accent', c.accent);
+  document.body.classList.toggle('disconnected', !S.connected);
+  document.querySelectorAll('[data-colorways]').forEach(el => el.innerHTML = Object.entries(COLORWAYS).map(([k, v]) =>
+    `<button class="dot ${S.colorway === k ? 'on' : ''}" data-colorway="${k}" title="${v.name}" style="background:${v.swatch}"></button>`).join(''));
+  document.querySelectorAll('[data-status]').forEach(el => { el.classList.toggle('off', !S.connected);
+    const sp = el.querySelector('span'); sp.dataset.orig ??= sp.textContent; sp.textContent = S.connected ? sp.dataset.orig : '未连接 · 点击连接耳机'; });
+  $('#tConn').classList.toggle('on', S.connected); $('#tConn').textContent = S.connected ? '已连接' : '未连接';
+  $('#t3d').classList.toggle('on', S.enabled); $('#t3d').textContent = S.enabled ? '实时' : '静态快照';
+  for (const st of Object.values(stages)) st.set({ colorway: S.colorway, mode: S.mode, connected: S.connected, enabled: S.enabled });
+}
+function renderAll() { renderShared(); renderAndroid(); renderDesktop(); }
+
+document.addEventListener('click', e => {
+  const t = e.target.closest('button, [data-go]');
+  if (!t) return;
+  const d = t.dataset;
+  if (d.view) { S.view = d.view; document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('on', b === t));
+    $('#androidView').classList.toggle('hidden', S.view !== 'android'); $('#desktopView').classList.toggle('hidden', S.view !== 'desktop'); ensureStages(); fit(); return; }
+  if (d.mode) { S.mode = d.mode; renderAll(); return; }
+  if (d.colorway) { S.colorway = d.colorway; renderAll(); return; }
+  if (d.go) { S.pPage = d.go; renderAndroid(); return; }
+  if (d.wpage) { S.wPage = d.wpage; renderDesktop(); return; }
+  if (d.preset) { S.eqPreset = d.preset; S.bands = { '关闭': [0,0,0,0,0], '明亮': [-1,0,2,4,5], '激昂': [3,1,0,2,4], '醇厚': [4,3,0,-1,-2], '放松': [-2,-1,0,-2,-3], '人声': [-1,2,4,2,-1], '自定义 1': S.bands }[S.eqPreset]; renderAll(); return; }
+  if (d.switch) { if (d.switch === 'voice') S.voice = !S.voice; else if (d.switch === '3d') S.enabled = !S.enabled; else t.classList.toggle('on'); if (['voice', '3d'].includes(d.switch)) renderAll(); return; }
+  if (t.id === 'pBack') { S.pPage = 'home'; renderAndroid(); return; }
+  if (t.id === 'tConn') { S.connected = !S.connected; renderAll(); return; }
+  if (t.id === 't3d') { S.enabled = !S.enabled; renderAll(); return; }
+});
+document.addEventListener('input', e => {
+  const d = e.target.dataset;
+  if ('ambient' in d) S.ambient = +e.target.value;
+  if ('band' in d) { S.bands[+d.band] = +e.target.value; S.eqPreset = '自定义 1'; }
+  if ('clearbass' in d) S.clearBass = +e.target.value;
+  document.querySelectorAll('.eq-svg').forEach(svg => { if (svg.querySelector('#eqg')) { const p = eqPath(); const paths = svg.querySelectorAll('path'); paths[0].setAttribute('d', p.fill); paths[1].setAttribute('d', p.d); } });
+  document.querySelectorAll('[data-amblabel]').forEach(el => el.textContent = `环境声音等级 · ${S.ambient}`);
+});
+document.addEventListener('change', () => renderAll());
+
+function ensureStages() {
+  if (S.view === 'android' && !stages.android) stages.android = createStage($('#pCanvas'));
+  if (S.view === 'desktop' && !stages.desktop) stages.desktop = createStage($('#wCanvas'), DESKTOP_PRESETS);
+  renderAll();
+}
+function fit() {
+  const vp = $('.viewport').getBoundingClientRect();
+  for (const [id, w, h] of [['#androidView', 392, 848], ['#desktopView', 1200, 760]]) {
+    const s = Math.min(1, (vp.width - 40) / w, (vp.height - 30) / h);
+    $(id).style.transform = `translate(-50%, -50%) scale(${s})`;
+  }
+}
+window.addEventListener('resize', fit);
+fit(); ensureStages();
+</script>
+</body>
+</html>

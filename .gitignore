@@ -1,0 +1,41 @@
+# Local tool state
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+.gradle/
+.kotlin/
+local.properties
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+
+# Build outputs and local experiments
+build/
+desktop/build-*/
+desktop/dist*/
+artifacts/
+design/mockup/models/
+*.apk
+*.aab
+*.exe
+*.log
+debug*.txt
+
+# Private settings, history, keys and local test data
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.sqlite*
+*.db
+*.db-*
+*.pcap*
+btsnoop*

@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>XM5 Connect · 流体云设计预览</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  background: #0e1013;
+  color: #f5f5f7;
+  font: 15px/1.4 system-ui, "Microsoft YaHei", sans-serif;
+}
+main { width: min(94vw, 510px); margin: 24px auto; }
+header { display: flex; align-items: center; justify-content: space-between; margin: 0 6px 18px; }
+h1 { font-size: 18px; font-weight: 600; margin: 0; }
+small { font-size: 13px; color: #aeb4bd; }
+button { cursor: pointer; font: inherit; color: inherit; border: none; padding: 0; }
+button:focus-visible, input:focus-visible { outline: 2px solid #98efc7; outline-offset: 4px; }
+.stage {
+  container-type: inline-size;
+  border-radius: 32px;
+  padding: 5%;
+  background: radial-gradient(ellipse at 20% 20%, #bfced6, transparent 65%),
+              radial-gradient(ellipse at 83% 103%, #608c9f, transparent 54%), #718998;
+  min-height: min(71vw, 386px);
+  --ink: #f0f4f7;
+  --arc: #78e1ac;
+  --track: #5e666b;
+  --fill: conic-gradient(var(--arc) var(--level,67%), var(--track) 0);
+}
+.pill {
+  margin: 0 auto 7cqw;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 42cqw;
+  padding: 1.15cqw 3.8cqw 1.15cqw 1.15cqw;
+  border-radius: 20cqw;
+  background: #000;
+  font-size: 3.8cqw;
+  font-weight: 600;
+}
+.mini, .power {
+  display: grid;
+  place-items: center;
+  position: relative;
+  aspect-ratio: 1;
+  font-variant-numeric: tabular-nums;
+}
+.mini { width: 9cqw; }
+.mini::before, .power::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--fill);
+  mask: radial-gradient(closest-side, transparent 86%, black 88%);
+}
+.mini img { width: 82%; }
+.panel {
+  display: grid;
+  grid-template-columns: 36% minmax(0, 1fr);
+  align-items: center;
+  background: linear-gradient(125deg, #171a20f5, #20272bed);
+  color: var(--ink);
+  border-radius: 8.5cqw;
+  box-shadow: inset 0 0 0 1px #ffffff18, 0 3cqw 8cqw #13212f32;
+  padding: 5cqw 5cqw 5cqw 0;
+}
+.panel[hidden] { display: none; }
+.model { width: 100%; height: 35cqw; object-fit: contain; }
+.panel .model { filter: drop-shadow(0 1.5cqw 2cqw #0005) brightness(var(--light,1.65)); }
+.mini img { filter: brightness(var(--light,1.65)); }
+.info { display: grid; grid-template-columns: minmax(0,1fr) 14cqw; gap: 1cqw; align-items: center; }
+strong { font-weight: 600; font-size: 4.45cqw; line-height: 1.25; }
+#detail { margin-top: 1.2cqw; color: #c6cbd2; font-size: 3.35cqw; }
+.power { width: 14cqw; font-size: 4.1cqw; font-weight: 600; }
+.power span { font-size: 2.6cqw; }
+.actions { display: grid; grid-template-columns: 1fr 1fr; gap: 2.6cqw; margin-top: 6.2cqw; }
+.actions button {
+  height: max(12.5cqw, 40px);
+  border-radius: 9cqw;
+  background: #ffffff20;
+  font-size: 3.8cqw;
+  font-weight: 500;
+}
+.actions #mode { color: #131416; background: #eae4d9; }
+.actions button:active { transform: scale(.97); }
+.controls { padding: 0 5px; }
+.line { display: flex; align-items: center; gap: 14px; padding: 20px 0; }
+.line + .line { border-top: 1px solid #2d3035; }
+#color { margin-right: auto; color: #b8bec7; }
+.swatches { display: flex; gap: 10px; }
+.swatches button { width: 26px; height: 26px; border-radius: 50%; background: var(--color); box-shadow: inset 0 0 0 1px #ffffff28; }
+.swatches [aria-pressed=true] { outline: 2px solid #eae4d9; outline-offset: 3px; }
+input { min-width: 0; flex: 1; accent-color: #78deaa; }
+output { font-variant-numeric: tabular-nums; text-align: right; width: 3.7em; }
+</style>
+<main>
+  <header><h1>流体云设计预览</h1><small>离线模拟</small></header>
+  <section class="stage" aria-label="XM5 流体云">
+    <button class="pill" aria-controls="panel" aria-expanded="true">
+      <span class="mini"><img alt=""></span>
+      <span id="modeText">降噪</span>
+    </button>
+    <div class="panel" id="panel">
+      <img class="model" alt="WH-1000XM5">
+      <div>
+        <div class="info">
+          <div>
+            <strong>WH-1000XM5</strong>
+            <div id="detail" aria-live="polite"></div>
+          </div>
+          <div class="power"><div><b id="level"></b><span>%</span></div></div>
+        </div>
+        <div class="actions">
+          <button id="mode" aria-label="切换降噪模式">降噪</button>
+          <button id="eq">切换 EQ</button>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section class="controls" aria-label="预览选项">
+    <div class="line">
+      配色 <span id="color"></span>
+      <div class="swatches">
+        <button data-finish="BLACK" aria-label="黑色" style="--color:#26272b"></button>
+        <button data-finish="PLATINUM_SILVER" aria-label="铂金银" style="--color:#d9d6ce"></button>
+        <button data-finish="MIDNIGHT_BLUE" aria-label="午夜蓝" style="--color:#2b354b"></button>
+        <button data-finish="SMOKY_PINK" aria-label="烟粉" style="--color:#cfb4ad"></button>
+      </div>
+    </div>
+    <div class="line">
+      <label for="battery">电量</label>
+      <input type="range" min="0" max="100" value="67" id="battery">
+      <output for="battery" id="readout"></output>
+    </div>
+  </section>
+</main>
+<script>
+const find = selector => document.querySelector(selector);
+const stage = find('.stage');
+const modes = ['降噪', '环境声', '关闭'];
+const presets = ['手动', '低音增强', '原声', '欢快', '关闭'];
+let mode = 0;
+let preset = 3;
+
+function showState() {
+  find('#modeText').textContent = mode === 1 ? '环境' : modes[mode];
+  find('#mode').textContent = modes[mode];
+  find('#detail').textContent = 'LDAC · EQ ' + presets[preset];
+}
+
+function showBattery() {
+  const level = find('#battery').valueAsNumber;
+  stage.style.setProperty('--level', level + '%');
+  stage.style.setProperty('--arc', level <= 20 ? '#ff9e7a' : '#78e1ac');
+  find('#level').textContent = level;
+  find('#readout').textContent = level + '%';
+}
+
+const colors = document.querySelectorAll('[data-finish]');
+function chooseColor(choice) {
+  for (const button of colors) button.setAttribute('aria-pressed', String(button === choice));
+  const finish = choice.dataset.finish;
+  find('#color').textContent = choice.getAttribute('aria-label');
+  stage.style.setProperty('--light', finish === 'BLACK' ? 1.7 : finish === 'MIDNIGHT_BLUE' ? 1.35 : 1);
+  for (const image of stage.querySelectorAll('img')) image.src = '../../assets/' + finish + '.webp';
+}
+
+find('.pill').onclick = () => {
+  const panel = find('#panel');
+  panel.hidden = !panel.hidden;
+  find('.pill').setAttribute('aria-expanded', String(!panel.hidden));
+};
+find('#mode').onclick = () => {
+  mode = (mode + 1) % modes.length;
+  showState();
+};
+find('#eq').onclick = () => {
+  preset = (preset + 1) % presets.length;
+  showState();
+};
+find('#battery').oninput = showBattery;
+for (const color of colors) color.onclick = () => chooseColor(color);
+chooseColor(colors[0]);
+showBattery();
+showState();
+</script>
+</html>

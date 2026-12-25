@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">XM5 Connect</string>
+    <string name="voice_notification_listener_label">XM5 Connect 语音播报监听</string>
+    <string name="capsule_accessibility_label">XM5 Connect 灵动岛胶囊层级增强</string>
+    <string name="capsule_accessibility_description">仅用于在 realme GT6 等机型上将 XM5 灵动岛悬浮胶囊提升至状态栏挖孔层级，不读取、收集或上传任何屏幕内容。</string>
+</resources>

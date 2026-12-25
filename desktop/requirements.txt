@@ -1,0 +1,13 @@
+# XM5 Connect — Windows Desktop Companion
+#
+# Core functionality works out-of-the-box on Python 3.13 stdlib with ZERO pip installs:
+#   - Sony MDR V2 framing, CommandWhitelist, & parsers (pure stdlib)
+#   - Windows Classic Bluetooth RFCOMM via socket.AF_BLUETOOTH / BTPROTO_RFCOMM (stdlib)
+#   - Pure-stdlib RFC 6455 LAN WebSocket client (port 18556)
+#   - Local dark Web Dashboard via http.server (127.0.0.1:18555)
+#   - Windows Speech TTS via PowerShell System.Speech.Synthesis
+#
+# Optional enhancements (install only if you want a Windows system tray icon):
+pystray>=0.19.5
+Pillow>=10.0.0
+websockets>=13.0

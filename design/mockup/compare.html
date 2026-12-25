@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>GLB 对比</title>
+<script type="importmap">{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/" } }</script>
+<style>
+body{margin:0;background:#0B0B0D;color:#ddd;font:13px "Segoe UI",sans-serif}
+#pair{position:fixed;inset:0;display:grid;grid-template-columns:1fr 1fr;gap:1px;background:#222}
+.cell{position:relative;min-width:0;background:#0B0B0D}
+canvas{position:absolute;width:100%;height:100%;display:block}
+.lab{position:absolute;top:10px;left:12px;right:8px;line-height:1.6;pointer-events:none}
+.ctl{position:fixed;bottom:12px;left:0;right:0;display:flex;justify-content:center;flex-wrap:wrap;gap:6px}
+button{background:#1b1b1f;color:#ddd;border:1px solid #333;border-radius:8px;padding:6px 10px;cursor:pointer}
+button:hover,button:focus-visible{border-color:#999}
+</style></head><body>
+<div id="pair">
+  <div class="cell"><canvas id="a"></canvas><div class="lab">A · 原始模型<br><span id="la">加载中…</span></div></div>
+  <div class="cell"><canvas id="b"></canvas><div class="lab">B · 优化后 wh1000xm5.glb<br><span id="lb">加载中…</span></div></div>
+</div>
+<div class="ctl">
+  <button data-v="0">正面 3/4</button><button data-v="1">侧面</button><button data-v="2">背面</button><button data-v="3">底部</button>
+  <button data-v="4">左耳罩</button><button data-v="5">右耳罩</button>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// Both panels use the same camera, including after dragging or zooming on either side.
+const camera = new THREE.PerspectiveCamera(32, 1, 0.01, 100);
+const controls = new OrbitControls(camera, document.getElementById('pair'));
+const directions = [[1, 0.35, 1.6], [2, 0.2, 0], [-1, 0.35, -1.6], [0.5, -1.6, 0.6]];
+const panels = [];
+let frame = 0;
+function requestDraw() {
+  if (frame) return;
+  frame = requestAnimationFrame(() => {
+    frame = 0;
+    controls.update();
+    for (const { renderer, scene } of panels) renderer.render(scene, camera);
+  });
+}
+controls.addEventListener('change', requestDraw);
+
+function view(index) {
+  // Clear any remaining momentum before moving to the preset.
+  controls.enableDamping = false;
+  controls.update();
+  if (index < directions.length) {
+    camera.position.set(...directions[index]).normalize().multiplyScalar(3.4);
+    controls.target.set(0, 0, 0);
+  } else {
+    // The unrotated GLB has the jack at -Z and USB-C at +Z.
+    const side = index === 4 ? -1 : 1;
+    camera.position.set(0, -0.55, side * 2.30);
+    controls.target.set(0, -0.44, side * 0.49);
+  }
+  controls.update();
+  controls.enableDamping = true;
+}
+
+async function setup(id, url) {
+  const canvas = document.getElementById(id);
+  const lab = document.getElementById('l' + id);
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(devicePixelRatio);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0b0b0d);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  scene.environment = pmrem.fromScene(room, 0.04).texture;
+  room.dispose();
+  pmrem.dispose();
+  const light = new THREE.DirectionalLight(0xffffff, 1.5);
+  light.position.set(2, 3, 2);
+  scene.add(light);
+  panels.push({ renderer, scene });
+  new ResizeObserver(() => {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    requestDraw();
+  }).observe(canvas);
+
+  const start = performance.now();
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const bytes = await response.arrayBuffer();
+    const { scene: model } = await new GLTFLoader().parseAsync(bytes, new URL('.', response.url).href);
+    let triangles = 0;
+    model.traverse(o => {
+      if (o.isMesh) triangles += (o.geometry.index ?? o.geometry.attributes.position).count / 3;
+    });
+    const box = new THREE.Box3().setFromObject(model, true);
+    const size = box.getSize(new THREE.Vector3());
+    const scale = 1.6 / Math.max(size.x, size.y, size.z);
+    model.scale.setScalar(scale);
+    box.getCenter(model.position).multiplyScalar(-scale);
+    scene.add(model);
+    const dimensions = size.toArray().map(x => x.toFixed(2)).join(' × ');
+    lab.textContent = `${(bytes.byteLength / 1e6).toFixed(2)} MB · ${triangles.toLocaleString('zh-CN')} 三角面`;
+    lab.append(document.createElement('br'), `已加载 ${Math.round(performance.now() - start)} ms · 尺寸比例 ${dimensions}`);
+    window['loaded_' + id] = true;
+    requestDraw();
+  } catch (error) {
+    lab.textContent = '加载失败 ' + error.message;
+  }
+}
+
+view(0);
+setup('a', 'models/a_angelica.glb');
+setup('b', '../assets/wh1000xm5.glb');
+document.querySelectorAll('[data-v]').forEach(b => b.onclick = () => view(Number(b.dataset.v)));
+</script></body></html>
