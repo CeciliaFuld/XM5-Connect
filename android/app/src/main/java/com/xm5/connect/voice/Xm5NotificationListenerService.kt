@@ -18,15 +18,23 @@ class Xm5NotificationListenerService : NotificationListenerService() {
         // Some players publish artwork only in their media notification. Require
         // the same session token, and never open an arbitrary URI from an icon.
         @Suppress("DEPRECATION")
-        fun mediaArt(packageName: String, token: android.media.session.MediaSession.Token): android.graphics.Bitmap? {
+        fun mediaArt(
+            packageName: String, token: android.media.session.MediaSession.Token,
+            playerArt: (android.net.Uri) -> android.graphics.Bitmap?
+        ): android.graphics.Bitmap? {
             val service = listener.get() ?: return null
             val item = service.activeNotifications?.firstOrNull {
                 it.packageName == packageName && it.notification.extras
                     .getParcelable<android.media.session.MediaSession.Token>(Notification.EXTRA_MEDIA_SESSION) == token
             } ?: return null
             val icon = item.notification.getLargeIcon() ?: return null
-            if (icon.type != android.graphics.drawable.Icon.TYPE_BITMAP) return null
-            return (icon.loadDrawable(service) as? android.graphics.drawable.BitmapDrawable)?.bitmap
+            return when (icon.type) {
+                android.graphics.drawable.Icon.TYPE_BITMAP ->
+                    (icon.loadDrawable(service) as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                android.graphics.drawable.Icon.TYPE_URI,
+                android.graphics.drawable.Icon.TYPE_URI_ADAPTIVE_BITMAP -> playerArt(icon.uri)
+                else -> null
+            }
         }
 
         fun restoreIfGranted(context: Context) {

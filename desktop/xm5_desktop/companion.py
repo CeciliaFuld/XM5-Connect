@@ -466,7 +466,7 @@ class Companion:
                     self.remote.finished(msg)
                 elif op == "frame":
                     self.remote.receive(decode_packet(msg), snapshot=msg.get("snapshot") is True)
-                elif op in ("stateResult", "probe", "snapshot", "phone", "command"):
+                elif op in ("stateResult", "probe", "snapshot", "phone", "command", "qualityChanging"):
                     self.emit(op, (ws, msg))
                 elif op in {"error", "mediaState", "mediaCommand",
                             "eqEntry", "eqReady", "historyReady5", "history5", "music5", "coverNeed", "coverData", "announce", "scenesBegin", "scene", "scenesEnd"}:

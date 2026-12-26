@@ -26,6 +26,7 @@ import com.xm5.connect.protocol.V2Frame
 import com.xm5.connect.protocol.V2Command
 import com.xm5.connect.sync.queryId
 import com.xm5.connect.sync.header
+import com.xm5.connect.sync.applyQualityChange
 import com.xm5.connect.sync.verifyWrite
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
@@ -63,6 +64,7 @@ class RealXm5Repository(
     @Volatile var relay: (suspend (V2Command) -> Boolean)? = null
         private set
     @Volatile var onReport: ((V2Frame) -> Unit)? = null
+    @Volatile var onQualityChanging: (() -> Unit)? = null
     private val latest = java.util.concurrent.ConcurrentHashMap<Int, V2Frame>()
     private val settingsLock = Mutex()
     data class SettingFailure(val generation: Long, val message: String)
@@ -169,8 +171,26 @@ class RealXm5Repository(
         }
         if (cmd.payload.header() == id) return@withLock readDirect(cmd) != null
         if (id !in latest.keys) return@withLock false
-        if (cmd.payload.header() == 0xD8D2) awaitingMultipointAlertUntilMs = System.currentTimeMillis() + 6000
-        transport.sendCommand(cmd)
+        writeSetting(cmd, session.get(), stillOwner)
+    }
+
+    // Both local and relayed writes can drop the Bluetooth link before the ACK.
+    private suspend fun writeSetting(
+        cmd: V2Command, generation: Long, stillOwner: () -> Boolean = { true }
+    ): Boolean {
+        when (cmd.payload.header()) {
+            0xD8D2 -> awaitingMultipointAlertUntilMs = System.currentTimeMillis() + 6000
+            0xE800 -> return applyQualityChange(
+                cmd,
+                current = { connected(generation) && relay == null && stillOwner() },
+                read = { readDirect(Xm5V2Protocol.getConnectionQuality()) },
+                write = {
+                    onQualityChanging?.invoke()
+                    transport.sendCommand(cmd)
+                }
+            )
+        }
+        return transport.sendCommand(cmd)
     }
 
     private fun connected(generation: Long): Boolean =
@@ -198,8 +218,7 @@ class RealXm5Repository(
         if (transport.connectionState.value != ConnectionState.CONNECTED) return false
         if (query) return readDirect(cmd) != null
 
-        if (cmd.payload.header() == 0xD8D2) awaitingMultipointAlertUntilMs = System.currentTimeMillis() + 6000
-        if (!transport.sendCommand(cmd)) return false
+        if (!writeSetting(cmd, generation)) return false
         val get = V2Command(cmd.dataType, byteArrayOf((id ushr 8).toByte(), id.toByte()),
             "VERIFY_" + cmd.name, "Read back " + cmd.name)
         return verifyWrite(cmd, { connected(generation) && relay == null }) { readDirect(get) }

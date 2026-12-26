@@ -85,6 +85,20 @@ internal fun V2Command.confirmedBy(frame: V2Frame): Boolean {
     return end > start && reply.size >= end && (start until end).all { reply[it] == payload[it] }
 }
 
+/** A repeated E8 may restart audio. Decide from this socket's fresh E7 only. */
+internal suspend fun applyQualityChange(
+    command: V2Command,
+    current: () -> Boolean,
+    read: suspend () -> V2Frame?,
+    write: suspend () -> Boolean
+): Boolean {
+    if (!current()) return false
+    val reply = read() ?: return false
+    if (!current() || reply.dataType != command.dataType || reply.payload.size < 3 ||
+        reply.payload.header() != 0xE700 || reply.payload[2].toInt() !in 0..1) return false
+    return command.confirmedBy(reply) || write()
+}
+
 /** Only GET is retried. A late reply or disconnected transport cannot confirm an old write. */
 internal suspend fun verifyWrite(
     command: V2Command,

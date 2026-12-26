@@ -513,6 +513,8 @@ class WindowsRfcommBackend(HeadphoneBackend):
         self._wire_lock = threading.Lock()
         self.observation = None
         self._address = ""
+        self._control_opened_at = None
+        self.last_closed_control = None
         self._playing = None
         self._slot = None
         self._reports = {}
@@ -604,6 +606,7 @@ class WindowsRfcommBackend(HeadphoneBackend):
                 return False, "连接已取消"
             self._dialing = None
             self._address = address.upper()
+            self._control_opened_at = time.monotonic()
             self._playing = None
             self._slot = None
             self._reports.clear()
@@ -657,6 +660,12 @@ class WindowsRfcommBackend(HeadphoneBackend):
         with self._lock:
             sock = self._sock
             self._sock = None
+            if sock is not None and self._control_opened_at is not None:
+                # Record even a link lost before the first setting was read.
+                # A failed dial never opened a control session and is not a loss.
+                now = time.monotonic()
+                self.last_closed_control = (self._address, now, now - self._control_opened_at)
+                self._control_opened_at = None
             dialing, self._dialing = self._dialing, None
             self.generation += 1
             self._reports.clear()

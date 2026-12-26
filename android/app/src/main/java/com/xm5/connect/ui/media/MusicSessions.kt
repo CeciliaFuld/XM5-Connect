@@ -5,6 +5,8 @@ import android.content.Context
 import android.media.MediaMetadata
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.net.Uri
+import android.util.Size
 import com.xm5.connect.data.*
 import com.xm5.connect.voice.Xm5NotificationListenerService
 import kotlinx.coroutines.*
@@ -27,26 +29,43 @@ internal class MusicSessions(context: Context, scope: CoroutineScope, address: S
         val packageName: String, val token: android.media.session.MediaSession.Token
     )
 
+    private fun playerArt(packageName: String, uri: Uri): android.graphics.Bitmap? {
+        // A player may expose a thumbnail from its own cache. Do not open arbitrary
+        // network/file URLs or use our permissions to read an unrelated provider.
+        if (uri.scheme != "content") return null
+        val authority = uri.authority ?: return null
+        val provider = app.packageManager.resolveContentProvider(authority, 0)
+        if (provider?.packageName != packageName) return null
+        return app.contentResolver.loadThumbnail(uri, Size(200, 200), null)
+    }
+
     private fun cacheImage(song: Song, metadata: Metadata): Boolean {
-        return try {
-            if (AlbumArt.exists(app, song)) return true
-            val image = metadata.media.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-                ?: metadata.media.getBitmap(MediaMetadata.METADATA_KEY_ART)
-                ?: metadata.media.description.iconBitmap
-                ?: Xm5NotificationListenerService.mediaArt(metadata.packageName, metadata.token)
-                ?: return false
-            AlbumArt.save(app, song, image)
-            AlbumArt.exists(app, song)
+        if (AlbumArt.exists(app, song)) return true
+        fun accept(source: () -> android.graphics.Bitmap?): Boolean = try {
+            source()?.let { AlbumArt.save(app, song, it) } == true
         } catch (_: java.io.IOException) {
             false
         } catch (_: RuntimeException) {
-            // Revoked listener grant, stale notification or malformed artwork.
-            false
+            false // Missing grant, stale notification or malformed artwork.
         }
+        val info = metadata.media
+        for (key in listOf(MediaMetadata.METADATA_KEY_ALBUM_ART, MediaMetadata.METADATA_KEY_ART,
+                MediaMetadata.METADATA_KEY_DISPLAY_ICON)) {
+            if (accept { info.getBitmap(key) }) return true
+        }
+        if (accept { Xm5NotificationListenerService.mediaArt(metadata.packageName, metadata.token) {
+                playerArt(metadata.packageName, it)
+            } }) return true
+        for (key in listOf(MediaMetadata.METADATA_KEY_ALBUM_ART_URI, MediaMetadata.METADATA_KEY_ART_URI,
+                MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)) {
+            if (accept { info.getString(key)?.let { playerArt(metadata.packageName, Uri.parse(it)) } }) return true
+        }
+        return false
     }
 
     private fun playerMetadata(allowPaused: Boolean = false): Metadata? = try {
         manager.getActiveSessions(listener).firstNotNullOfOrNull { controller ->
+            if (isPotPlayer(controller.packageName)) return@firstNotNullOfOrNull null
             val state = controller.playbackState?.state
             if (state != PlaybackState.STATE_PLAYING && !(allowPaused && state == PlaybackState.STATE_PAUSED) ||
                 controller.playbackInfo?.playbackType != android.media.session.MediaController.PlaybackInfo.PLAYBACK_TYPE_LOCAL)
@@ -78,14 +97,23 @@ internal class MusicSessions(context: Context, scope: CoroutineScope, address: S
         scope.launch(Dispatchers.IO) {
             dao.repairLyrics()
             val recorder = MusicRecorder()
-            var saved: Song? = null
+            // A slow content provider must not block the one-second listening clock.
+            val covers = kotlinx.coroutines.channels.Channel<Pair<Song, Metadata>>(
+                kotlinx.coroutines.channels.Channel.CONFLATED)
+            launch {
+                var saved: Song? = null
+                for ((song, metadata) in covers) {
+                    if (saved != song && cacheImage(song, metadata)) saved = song
+                }
+            }
             // On upgrade the player can still provide a paused track's artwork.
             // Only enrich an exact match, without starting a listening interval.
             val target = selected.value
             if (target != null && allowed()) {
                 playerMetadata(allowPaused = true)?.let { metadata ->
-                    if (dao.observe(target).first().any { it.song == metadata.song } &&
-                        cacheImage(metadata.song, metadata)) saved = metadata.song
+                    if (dao.observe(target).first().any { it.song == metadata.song }) {
+                        covers.trySend(metadata.song to metadata)
+                    }
                 }
             }
             var attempted: Song? = null
@@ -94,12 +122,12 @@ internal class MusicSessions(context: Context, scope: CoroutineScope, address: S
                 recorder.sample(address, metadata?.song, System.currentTimeMillis(),
                     metadata?.duration ?: 0, metadata?.albumArtist.orEmpty())?.let { dao.saveLocal(it) }
                 val song = recorder.playingSong ?: return
-                if (song == saved || metadata == null) return
+                if (metadata == null) return
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (song == attempted && now < retryAt) return
                 attempted = song
-                retryAt = now + 10000
-                if (cacheImage(song, metadata)) saved = song
+                retryAt = now + 5000
+                covers.trySend(song to metadata)
             }
             try {
                 while (isActive) {
@@ -108,6 +136,7 @@ internal class MusicSessions(context: Context, scope: CoroutineScope, address: S
                     delay(1000)
                 }
             } finally {
+                covers.close()
                 withContext(NonCancellable) { sample(null, null) }
             }
         }

@@ -22,18 +22,18 @@ from winrt.windows.media.control import (
 from winrt.windows.media.speechsynthesis import SpeechSynthesizer
 from winrt.windows.storage.streams import DataReader
 from .artwork import cover_key, read_thumbnail
+from .music import is_potplayer
+from .bluetooth_audio import matches_headset, restore_audio
 
 ACTIONS = {"toggle": "try_toggle_play_pause_async", "prev": "try_skip_previous_async",
            "next": "try_skip_next_async"}
+MUSIC_PLAYERS = {"qqmusic": "QQ 音乐", "cloudmusic": "网易云音乐",
+                 "spotify": "Spotify", "kugou": "酷狗音乐"}
 
 
 def endpoint_for(mac):
     device = AudioUtilities.GetSpeakers()
-    if not device or len(mac) != 12 or "WH-1000XM5" not in device.FriendlyName:
-        return None
-    if not any(mac in str(value).upper() for value in device.properties.values()):
-        return None
-    return device
+    return device if matches_headset(device, mac) else None
 
 
 async def synthesize(text):
@@ -63,12 +63,19 @@ def active_sessions(device):
 
 
 @contextmanager
-def duck_playback(device, emit):
+def duck_playback(device, emit, music_session):
+    # Session IDs, unlike COM controls, can be passed to the speech thread.
+    # Never attenuate all active endpoint sessions, especially games or calls.
+    if not music_session:
+        yield
+        return
     changes = []
     try:
         try:
             for session in active_sessions(device):
                 try:
+                    if session.InstanceIdentifier != music_session:
+                        continue
                     volume = session.SimpleAudioVolume
                     before = volume.GetMasterVolume()
                     if before <= 0 or volume.GetMute():
@@ -76,7 +83,9 @@ def duck_playback(device, emit):
                     lowered = before * 0.20
                     volume.SetMasterVolume(lowered, None)
                     changes.append((volume, before, lowered))
-                except (COMError, OSError):
+                    emit("audioLog", f"audio music-duck {before:.0%} -> {lowered:.0%}")
+                    break
+                except (COMError, OSError, AttributeError):
                     emit("audioError", "有应用不支持临时降低音量")
         except (COMError, OSError, AttributeError):
             emit("audioError", "无法读取应用音量，继续播报")
@@ -87,6 +96,7 @@ def duck_playback(device, emit):
                 # Do not undo a manual mixer change or touch mute/master volume.
                 if abs(volume.GetMasterVolume() - lowered) < 0.0001:
                     volume.SetMasterVolume(before, None)
+                    emit("audioLog", f"audio music-restore {lowered:.0%} -> {before:.0%}")
             except (COMError, OSError):
                 emit("audioError", "无法恢复应用音量，请检查 Windows 音量合成器")
 
@@ -101,10 +111,15 @@ def media_session(manager):
     return current, False
 
 
+def player_name(app):
+    return app.rsplit("\\", 1)[-1].split("!")[-1].casefold().removesuffix(".exe")
+
+
 def music_info(props, app):
+    if is_potplayer(app):
+        return None
     name = app.rsplit(chr(92), 1)[-1].split("!")[-1].removesuffix(".exe")
-    player = {"qqmusic": "QQ 音乐", "cloudmusic": "网易云音乐",
-              "spotify": "Spotify", "kugou": "酷狗音乐"}.get(name.casefold())
+    player = MUSIC_PLAYERS.get(player_name(app))
     if not props.title.strip() or props.playback_type in (MediaPlaybackType.VIDEO, MediaPlaybackType.IMAGE):
         return None
     if not player and props.playback_type != MediaPlaybackType.MUSIC and not props.artist.strip():
@@ -113,7 +128,7 @@ def music_info(props, app):
                 album=props.album_title.strip()[:100], player=(player or name or "Windows")[:64])
 
 
-def player_audible(device, app):
+def audible_player_session(device, app):
     # Match the SMTC player to the XM5 mixer, not an unrelated sound on this PC.
     executable = app.rsplit(chr(92), 1)[-1].casefold()
     for session in active_sessions(device):
@@ -125,10 +140,10 @@ def player_audible(device, app):
                 continue
             meter = session._ctl.QueryInterface(IAudioMeterInformation)
             if meter.GetPeakValue() > 0.0001:
-                return True
+                return session
         except (COMError, OSError, AttributeError, psutil.Error):
             continue
-    return False
+    return None
 
 
 class WindowsAudio:
@@ -145,6 +160,10 @@ class WindowsAudio:
         self.allowed = False
         self.worker = None
         self.speaker = None
+        self.last_output = ("", 0)
+        self.recovery_cancel = threading.Event()
+        self.last_master = None
+        self.music_session = None
 
     def start(self):
         self.worker = threading.Thread(target=self.run, daemon=True, name="XM5 Windows media")
@@ -152,15 +171,58 @@ class WindowsAudio:
 
     def stop(self):
         self.done.set()
+        self.recovery_cancel.set()
         self.speech_cancel.set()
         if self.worker:
             self.worker.join(3)
         if self.speaker:
             self.speaker.join(3)
 
+    def quality_changing(self):
+        if self.worker is None or self.done.is_set():
+            return
+        self.recovery_cancel.set()
+        self.recovery_cancel = cancel = threading.Event()
+        mac = self.mac
+        last_mac, last_seen = self.last_output
+        active = last_mac == mac and time.monotonic() - last_seen < 3
+
+        def recover():
+            comtypes.CoInitializeEx(0)
+            try:
+                if not restore_audio(mac, active, cancel) and not cancel.is_set():
+                    self.emit("audioError", "电脑蓝牙音频未恢复，请在 Windows 蓝牙设置中连接 WH-1000XM5")
+            finally:
+                comtypes.CoUninitialize()
+
+        threading.Thread(target=recover, daemon=True, name="XM5 audio reconnect").start()
+
     def command(self, action, value=None):
         if action in ACTIONS or action == "volume" and isinstance(value, int) and 0 <= value <= 100:
             self.commands.put((action, value, self.mac, time.monotonic()))
+
+    def read_master(self, mac, volume):
+        percent = round(100 * volume.GetMasterVolumeLevelScalar())
+        if self.last_master is not None:
+            previous_mac, previous = self.last_master
+            if mac == previous_mac and percent != previous:
+                self.emit("audioLog", f"audio master {previous}% -> {percent}%")
+        self.last_master = mac, percent
+        return percent
+
+    def remember_music_session(self, mac, app, session):
+        self.music_session = None
+        if session is not None and player_name(app) in MUSIC_PLAYERS:
+            try:
+                self.music_session = mac, session.InstanceIdentifier, time.monotonic()
+            except (COMError, OSError, AttributeError):
+                pass  # Play the announcement without changing any application volume.
+
+    def duck_target(self, mac):
+        target = self.music_session
+        if target and target[0] == mac and time.monotonic() - target[2] < 1.5:
+            return target[1]
+        return None
 
     def run(self):
         comtypes.CoInitializeEx(0)
@@ -185,8 +247,10 @@ class WindowsAudio:
             now = time.monotonic()
             state = dict(output=False, playing=False, audible=False, volume=0, title="", track=None)
             try:
-                device = endpoint_for(self.mac)
+                mac = self.mac
+                device = endpoint_for(mac)
                 if device:
+                    self.last_output = (mac, now)
                     volume = device.EndpointVolume
                     meter = device._dev.Activate(IAudioMeterInformation._iid_, comtypes.CLSCTX_ALL, None)
                     peak = meter.QueryInterface(IAudioMeterInformation).GetPeakValue()
@@ -194,7 +258,7 @@ class WindowsAudio:
                         last_sound = now
                     elif not self.speaking and peak > 0.0001:
                         last_sound = now
-                    state.update(output=True, volume=round(100 * volume.GetMasterVolumeLevelScalar()),
+                    state.update(output=True, volume=self.read_master(mac, volume),
                                  audible=now - last_sound < 2)
                     # SMTC may disappear during a track change. Never cancel speech
                     # or withhold the endpoint heartbeat just because metadata failed.
@@ -231,27 +295,39 @@ class WindowsAudio:
                                         retry_thumb = now + 15
                                         thumb_task = asyncio.create_task(read_thumbnail(props.thumbnail, key, self.emit))
                         if playing and track and not volume.GetMute() and state["volume"] > 0:
-                            if player_audible(device, app):
+                            audible_session = audible_player_session(device, app)
+                            self.remember_music_session(mac, app, audible_session)
+                            if audible_session is not None:
                                 player_seen = now
                             if now - player_seen < 1.5:
                                 state["track"] = track
                         else:
                             player_seen = 0
+                            self.music_session = None
                     except (COMError, OSError, RuntimeError, AttributeError, ValueError):
                         manager, title, track = None, "", None
+                        self.music_session = None
                     if playing and state["audible"]:
                         last_music = now
                     state.update(playing=playing and now - last_music < 2, title=title)
                     if not self.commands.empty():
-                        action, value, mac, queued = self.commands.get_nowait()
-                        if self.mac == mac and now - queued < 1.5:
+                        action, value, requested_mac, queued = self.commands.get_nowait()
+                        if self.mac == mac == requested_mac and time.monotonic() - queued < 1.5:
                             if action == "volume":
-                                volume.SetMasterVolumeLevelScalar(value / 100, None)
+                                # SMTC lookups above can outlive an output switch.
+                                current = endpoint_for(mac)
+                                if current and current.id == device.id:
+                                    before = self.read_master(mac, volume)
+                                    if before != value:
+                                        volume.SetMasterVolumeLevelScalar(value / 100, None)
+                                        self.emit("audioLog", f"audio app-write {before}% -> {value}%")
+                                    state["volume"] = self.read_master(mac, volume)
                             elif not session or not await getattr(session, ACTIONS[action])():
                                 self.emit("audioError", "当前 Windows 播放器不支持此操作")
                 else:
                     self.speech_cancel.set()
                     last_music = last_sound = player_seen = 0
+                    self.music_session = None
                     while not self.commands.empty():
                         self.commands.get_nowait()
                 last_warning = ""
@@ -320,7 +396,7 @@ class WindowsAudio:
             if len(matches) != 1:
                 self.emit("audioError", "无法唯一确认耳机，已取消播报")
                 return False
-            with duck_playback(device, self.emit):
+            with duck_playback(device, self.emit, self.duck_target(mac)):
                 with sd.RawOutputStream(device=matches[0], samplerate=wav.getframerate(),
                                         dtype="int16", channels=wav.getnchannels(),
                                         extra_settings=sd.WasapiSettings(auto_convert=True)) as output:

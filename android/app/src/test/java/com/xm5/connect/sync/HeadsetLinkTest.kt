@@ -1,6 +1,7 @@
 package com.xm5.connect.sync
 
 import com.xm5.connect.model.AudioCodec
+import com.xm5.connect.model.ConnectionQualityMode
 import com.xm5.connect.model.AutoPowerOffMode
 import com.xm5.connect.model.HeadphoneState
 import com.xm5.connect.model.MultipointDevice
@@ -13,6 +14,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HeadsetLinkTest {
+    @Test fun qualityChangeUsesFreshReadAndNeverRestartsAudioForTheSameMode() = kotlinx.coroutines.test.runTest {
+        val set = Xm5V2Protocol.setConnectionQuality(ConnectionQualityMode.SOUND_QUALITY)
+        fun report(code: Int, mode: Int) = V2Frame(set.dataType, 0, byteArrayOf(code.toByte(), 0, mode.toByte()))
+        var writes = 0
+        val write: suspend () -> Boolean = { writes++; true }
+        assertTrue(applyQualityChange(set, { true }, { report(0xE7, 0) }, write))
+        assertFalse(applyQualityChange(set, { true }, { report(0xE9, 1) }, write))
+        assertFalse(applyQualityChange(set, { true }, { null }, write))
+        var connected = true
+        assertFalse(applyQualityChange(set, { connected }, { connected = false; report(0xE7, 1) }, write))
+        assertEquals(0, writes)
+        assertTrue(applyQualityChange(set, { true }, { report(0xE7, 1) }, write))
+        assertEquals(1, writes)
+    }
+
     @Test fun delayedEqReadbackUsesOnlyFreshReplies() = kotlinx.coroutines.test.runTest {
         val set = Xm5V2Protocol.setEqPreset(com.xm5.connect.model.EqPreset.BASS_BOOST)
         val stale = set.payload.copyOf().apply { this[0] = 0x57; this[2] = 0 }

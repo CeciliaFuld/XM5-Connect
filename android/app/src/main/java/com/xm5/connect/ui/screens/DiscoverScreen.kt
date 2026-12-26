@@ -125,7 +125,7 @@ private fun SongRow(song: Song, duration: Long, detail: String = song.artist) {
             if (detail.isNotBlank()) StudioNote(detail, 2)
         }
         val seconds = duration / 1000
-        StudioNote("%d:%02d".format(seconds / 60, seconds % 60))
+        StudioNote(if (duration in 1..999) "不足 1 秒" else "%d:%02d".format(seconds / 60, seconds % 60))
     }
 }
 
@@ -159,7 +159,7 @@ private fun MusicCard(report: MusicReport, listenerEnabled: Boolean, grantAccess
                 for (play in report.recent) {
                     val source = if (play.source == "PC") "电脑" else "手机"
                     val stamp = time.format(Instant.ofEpochMilli(play.startMs))
-                    SongRow(play.song, play.endMs - play.startMs, listOf(play.song.artist, play.song.album,
+                    SongRow(play.song, play.playedMs, listOf(play.song.artist, play.song.album,
                         stamp, source, play.song.player).filter { it.isNotBlank() }.joinToString(" · "))
                 }
                 StudioNote("仅统计播放器和 XM5 输出均已确认的曲目，与耳机回报的聆听时长可能不同。")

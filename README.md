@@ -2,9 +2,9 @@
 
 一副 Sony WH-1000XM5，一台电脑，一部手机。用任意一端切换降噪、调整 EQ、查看听歌报告，另一端也能看到耳机确认过的设置。
 
-**[下载 Android 0.7.7 APK](https://github.com/Qsualified/XM5-Connect/releases/download/v0.7.7/XM5-Connect-0.7.7-arm64-v8a.apk)** · [安装说明](#下载与安装) · [发行说明与校验](https://github.com/Qsualified/XM5-Connect/releases/tag/v0.7.7) · [Windows 0.7.3 源码运行](docs/BUILD.md#windows) · [流体云研究](docs/FLUID_CLOUD.md)
+**[下载 Android 0.7.10 APK](https://github.com/Qsualified/XM5-Connect/releases/download/v0.7.10/XM5-Connect-0.7.10-arm64-v8a.apk)** · [安装说明](#下载与安装) · [发行说明与校验](https://github.com/Qsualified/XM5-Connect/releases/tag/v0.7.10) · [Windows 0.7.6 源码运行](docs/BUILD.md#windows) · [流体云研究](docs/FLUID_CLOUD.md)
 
-Android 10 及以上 · ARM64 · 15.2 MiB。已安装 GitHub 公开版 0.7.6 的用户可以直接更新，无需卸载或重新配对。Windows 0.7.3 仅提供源码。
+Android 10 及以上 · ARM64 · 15.2 MiB。已安装 GitHub 公开版 0.7.6 或 0.7.7 的用户可以直接更新，无需卸载或重新配对。Windows 0.7.6 仅提供源码。
 
 > [!IMPORTANT]
 > **已装调试版的用户请保留旧版，先确认数据。** 公开版沿用 `com.xm5.connect`，使用独立签名，无法覆盖调试版或与其共存。卸载旧版会清除本地应用数据，听歌记录、电量历史和协同配对可能丢失。
@@ -21,8 +21,9 @@ XM5 Connect 是独立开发的非官方伴侣应用，面向 **WH-1000XM5**。�
 
 ## 本次更新
 
-- **Android 0.7.7**　点开流体云后，点标题或正文直接回到应用。降噪和 EQ 按钮仍可原地操作。EQ 按均衡器页面的顺序轮换，包含自建曲线，自动跳过已隐藏的预设。
-- **Windows 0.7.3**　修复从托盘打开时窗口仍藏在后台的问题。单击、双击托盘图标或选择「打开 XM5 Connect」都能唤出窗口。菜单避开图标，当前模式用圆点标识。
+- **双端连接**　切换音质后自动恢复设置连接。协同离线时，手机延长重试间隔，电脑在两次短连接掉线后让位。
+- **听歌报告**　合并短暂中断的同曲记录和可确认的设备别名，增加手机封面来源，过滤 PotPlayer 视频。
+- **Windows 0.7.6**　统一本机历史和配对目录。播报只临时降低识别到的音乐音量，保留游戏和通话音量。
 
 ## 能做什么
 
@@ -82,7 +83,7 @@ XM5 Connect 是独立开发的非官方伴侣应用，面向 **WH-1000XM5**。�
 
 ## 下载与安装
 
-1. 在 Android 10 或更高版本的 ARM64 手机下载 [XM5 Connect 0.7.7](https://github.com/Qsualified/XM5-Connect/releases/download/v0.7.7/XM5-Connect-0.7.7-arm64-v8a.apk)。在 GitHub Release 页面手动下载时，选择名称以 `.apk` 结尾的文件。需要校验时可对照 [SHA256SUMS.txt](https://github.com/Qsualified/XM5-Connect/releases/download/v0.7.7/SHA256SUMS.txt)，[构建指南](docs/BUILD.md#校验公开版)列出了签名证书指纹。
+1. 在 Android 10 或更高版本的 ARM64 手机下载 [XM5 Connect 0.7.10](https://github.com/Qsualified/XM5-Connect/releases/download/v0.7.10/XM5-Connect-0.7.10-arm64-v8a.apk)。在 GitHub Release 页面手动下载时，选择名称以 `.apk` 结尾的文件。需要校验时可对照 [SHA256SUMS.txt](https://github.com/Qsualified/XM5-Connect/releases/download/v0.7.10/SHA256SUMS.txt)，[构建指南](docs/BUILD.md#校验公开版)列出了签名证书指纹。
 2. 打开 APK，按系统提示安装。若系统询问是否允许该浏览器或文件管理器安装未知应用，可临时允许，安装完成后关闭这项权限。已有公开版时选择「更新」。若系统提示签名冲突，请保留原应用，先核对安装来源和签名。
 3. 在系统蓝牙设置中配对 WH-1000XM5。打开 XM5 Connect，按提示授予蓝牙相关权限，选择耳机并等待状态回读。Android 12 及以上通常显示为「附近的设备」，Android 10 和 11 扫描时可能需要位置权限。
 4. 听歌报告、通知播报和实况胶囊可按需开启。系统实况胶囊需要 Android 16 和厂商支持，具体表现见[流体云研究](docs/FLUID_CLOUD.md)。

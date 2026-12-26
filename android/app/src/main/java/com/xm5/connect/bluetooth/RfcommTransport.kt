@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.xm5.connect.model.ConnectionState
 import com.xm5.connect.model.LogDirection
@@ -27,6 +28,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -80,6 +82,23 @@ class RfcommTransport(
         internal fun retryDelayAfter(failures: Int): Long? =
             if (failures in 1..4) 1000L shl (failures - 1) else null
         private const val MAX_LOG_ENTRIES = 250
+    }
+
+    // A second controller can displace us just after a successful handshake.
+    // Count those short sessions against the same budget as failed dials.
+    internal class ReconnectBackoff(private var singleAttempt: Boolean) {
+        private var failures = 0
+
+        fun afterLoss(connectedMs: Long): Long? {
+            if (connectedMs >= 15_000L) {
+                failures = 0
+                singleAttempt = false
+                return 0L // First loss of a stable link warrants one immediate retry.
+            }
+            if (singleAttempt) return null
+            failures++
+            return retryDelayAfter(failures)
+        }
     }
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.DISCONNECTED)
@@ -260,11 +279,10 @@ class RfcommTransport(
     }
 
     private suspend fun connectWithBackoff(adapter: BluetoothAdapter, address: String, singleAttempt: Boolean) {
-        var initial = true
-        var attempt = 0
+        val retries = ReconnectBackoff(singleAttempt)
 
         while (kotlinx.coroutines.currentCoroutineContext().isActive && !userRequestedDisconnect) {
-            attempt += 1
+            var connectedMs = 0L
             _connectionState.value = ConnectionState.CONNECTING
             val connected = openRfcommSocket(adapter, address)
             if (connected) {
@@ -274,37 +292,31 @@ class RfcommTransport(
                 try {
                     delay(POST_CONNECT_DELAY_MS)
                     if (onConnectedCallback?.invoke() == true && reader.isActive && !userRequestedDisconnect) {
+                        val connectedAt = SystemClock.elapsedRealtime()
                         _connectionState.value = ConnectionState.CONNECTED
                         log(LogDirection.INFO, "RFCOMM", "CONNECTED", "", "XM5 handshake complete")
-                        initial = false
                         reader.join()
                         if (userRequestedDisconnect) return
+                        connectedMs = SystemClock.elapsedRealtime() - connectedAt
                         _connectionState.value = ConnectionState.CONNECTING
-                        attempt = 0
-                        continue
                     }
                 } finally {
                     closeSocketInternal()
                     withContext(kotlinx.coroutines.NonCancellable) { reader.cancelAndJoin() }
                 }
             }
-            if (!userRequestedDisconnect) {
-                val backoffMs = if (singleAttempt && initial) null else retryDelayAfter(attempt)
-                if (backoffMs == null) {
-                    _connectionState.value = ConnectionState.ERROR(
-                        "无法连接 $address（请确认耳机已开机且官方 Sound Connect 已彻底关闭）"
-                    )
-                    return
-                }
-                log(
-                    LogDirection.INFO,
-                    "RFCOMM",
-                    "RECONNECT_WAIT",
-                    "",
-                    "Attempt $attempt failed; retrying in ${backoffMs}ms"
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (userRequestedDisconnect) return
+            val backoffMs = retries.afterLoss(connectedMs)
+            if (backoffMs == null) {
+                _connectionState.value = ConnectionState.ERROR(
+                    "耳机控制未连接。若电脑已直连，请让两端接入同一局域网并开启电脑协同，或先在电脑断开控制。也请检查耳机电源并关闭 Sony Sound Connect。"
                 )
-                delay(backoffMs)
+                return
             }
+            log(LogDirection.INFO, "RFCOMM", "RECONNECT_WAIT", "",
+                "Control link lasted ${connectedMs}ms; retrying in ${backoffMs}ms")
+            delay(backoffMs)
         }
     }
 

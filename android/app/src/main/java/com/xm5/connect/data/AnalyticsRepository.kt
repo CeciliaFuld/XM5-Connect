@@ -1,6 +1,9 @@
 package com.xm5.connect.data
 
 import android.content.Context
+import android.bluetooth.BluetoothManager
+import android.provider.Settings
+import com.xm5.connect.canConnect
 import com.xm5.connect.model.AmbientSoundMode
 import com.xm5.connect.model.AudioCodec
 import com.xm5.connect.model.EqPreset
@@ -21,6 +24,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -30,10 +34,12 @@ import org.json.JSONObject
 class AnalyticsRepository internal constructor(
     private val dao: Xm5Dao,
     private val ioScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val context: Context? = null,
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
 
     constructor(context: Context, scope: CoroutineScope) : this(
+        context = context.applicationContext,
         ioScope = scope + Dispatchers.Default,
         dao = Xm5Database.getInstance(context.applicationContext).xm5Dao()
     )
@@ -41,16 +47,40 @@ class AnalyticsRepository internal constructor(
     private val _snapshot = MutableStateFlow(SafeListeningCalculator.buildSnapshot(emptyList(), clock()))
     val snapshot: StateFlow<AnalyticsSnapshot> = _snapshot.asStateFlow()
 
-    private val selected = MutableStateFlow<String?>(null)
-    fun selectHeadset(address: String?) { selected.value = address }
+    private val computers = context?.getSharedPreferences("xm5_history_sources", Context.MODE_PRIVATE)
+    private val selected = MutableStateFlow(HistorySources(null))
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun sourcesFor(address: String?): HistorySources {
+        val app = context ?: return HistorySources(address)
+        if (address == null) return HistorySources(null)
+        val adapterName = runCatching {
+            if (app.canConnect()) app.getSystemService(BluetoothManager::class.java)?.adapter?.name else null
+        }.getOrNull()
+        val phone = adapterName?.takeIf { it.isNotBlank() } ?: runCatching {
+            Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME)
+        }.getOrNull()
+        return HistorySources(address, phone, computers?.getString(address, null))
+    }
+
+    fun selectHeadset(address: String?) { selected.value = sourcesFor(address) }
+
+    internal fun bindComputer(address: String, name: String): HistorySources {
+        if (name.isNotBlank() && name.length <= 255) {
+            computers?.edit()?.putString(address, name.trim())?.apply()
+        }
+        val sources = sourcesFor(address)
+        selected.update { if (it.headset == address) sources else it }
+        return sources
+    }
 
     private var observerJob: Job? = null
     @Volatile private var liveId: String? = null
 
     init {
         ioScope.launch {
-            dao.observeAllSessions().combine(selected) { rows, address ->
-                rows.filter { it.headsetAddress == address }
+            dao.observeAllSessions().combine(selected) { rows, sources ->
+                sources.resolve(rows)
             }.collect { sessions ->
                 _snapshot.value = SafeListeningCalculator.buildSnapshot(sessions, clock(), liveId = liveId)
             }

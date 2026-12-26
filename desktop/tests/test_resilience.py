@@ -202,3 +202,34 @@ class CoverTests(unittest.TestCase):
         self.assertTrue(cache.receive(msg, send))
         self.assertTrue(cache.lookup(self.track).is_file())
         self.assertFalse(cache.receive(msg, send))
+
+    def test_grey_note_in_old_cache_is_replaced_and_never_offered_as_cover(self):
+        def jpeg(image):
+            buffer = QBuffer()
+            buffer.open(QIODevice.WriteOnly)
+            self.assertTrue(image.save(buffer, "JPEG"))
+            return bytes(buffer.data())
+
+        image = QImage(200, 200, QImage.Format_RGB32)
+        image.fill(0x333333)
+        for y in range(60, 146):
+            for x in range(54, 146):
+                if 80 < x < 120 and (y < 85 or y > 110):
+                    continue
+                image.setPixel(x, y, 0x5b5b5b)
+        note = jpeg(image)
+        self.assertIsNone(thumbnail(note))
+        cache = Covers(self.root)
+        cache.index = QQIndex([self.root])
+        path = self.root / (cover_key(self.track) + ".jpg")
+        path.write_bytes(note)
+        cache.link("test")
+        cache.enqueue([self.track])
+        send = Mock(return_value=True)
+        cache.tick(send)
+        self.assertFalse(send.call_args.kwargs["has"])
+        image.fill(0x555555)  # A real greyscale image is still valid.
+        art = jpeg(image)
+        self.assertTrue(cache.save(cover_key(self.track), art))
+        self.assertEqual(path, cache.lookup(self.track))
+        self.assertFalse(cache.save(cover_key(self.track), note))

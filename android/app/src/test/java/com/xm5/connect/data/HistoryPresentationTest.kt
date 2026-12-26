@@ -67,6 +67,34 @@ class HistoryPresentationTest {
         assertEquals("row-240000", session.lastId)
     }
 
+    @Test fun namedBluetoothSlotsJoinTheirDevicesInHistoryAndLiveTime() {
+        val pc = row(0, minute, true).copy(sourceDevice = "PC", sourceApp = "电脑")
+        val laptop = row(minute, 2 * minute, true).copy(sourceDevice = "AA:BB:CC:00:00:01", sourceApp = "LAPTOP")
+        val local = row(2 * minute, 3 * minute, true)
+        val phone = row(4 * minute, 5 * minute, true).copy(sourceDevice = "AA:BB:CC:00:00:02", sourceApp = "手机GT")
+        val unknown = row(3 * minute, 4 * minute, true).copy(sourceDevice = "UNKNOWN", sourceApp = "未知来源")
+        val sources = HistorySources("xm5", "手机gt", " laptop ")
+        val history = sources.resolve(listOf(pc, laptop, local, phone, unknown,
+            laptop.copy(headsetAddress = "other", sourceDevice = "AA:BB:CC:00:00:03")))
+        val snapshot = SafeListeningCalculator.buildSnapshot(history, 5 * minute, ZoneOffset.UTC, liveId = phone.id)
+        assertEquals(5 * minute, snapshot.today.playingMs)
+        assertEquals(setOf(DeviceUsage("电脑", 2 * minute, "PC"), DeviceUsage("手机", 2 * minute, "PHONE"),
+            DeviceUsage("未知来源", minute, "UNKNOWN")), snapshot.today.devices.toSet())
+        assertEquals(setOf("电脑", "手机", "未知来源"), snapshot.visits.single().sources.toSet())
+        assertEquals(DeviceUsage("手机", 3 * minute, "PHONE"),
+            snapshot.today.at(snapshot.liveSession, 6 * minute).devices.first())
+        assertEquals("AA:BB:CC:00:00:01", laptop.sourceDevice)
+    }
+
+    @Test fun ambiguousOrPartialNamesNeverClaimAnotherDevice() {
+        val first = row(0, minute, true).copy(sourceDevice = "AA:BB:CC:00:00:01", sourceApp = "Laptop")
+        val second = first.copy(sourceDevice = "AA:BB:CC:00:00:02")
+        val rows = listOf(first, second)
+        assertEquals(rows, HistorySources("xm5", "Phone", "Laptop").resolve(rows))
+        assertEquals(listOf(first), HistorySources("xm5", "Laptop", "Laptop").resolve(listOf(first)))
+        assertEquals(listOf(first), HistorySources("xm5", "Phone", "Lap").resolve(listOf(first)))
+    }
+
     @Test fun missingVolumeIsNotAZeroDoseAward() {
         val stats = SafeListeningCalculator.buildSnapshot(
             listOf(row(0, 90 * minute, true)), 91 * minute, ZoneOffset.UTC

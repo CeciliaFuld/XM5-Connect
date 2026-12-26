@@ -5,19 +5,22 @@ import ctypes
 import uuid
 import re
 import sys
+import sqlite3
 import winreg
+from pathlib import Path
 import time
 import qrcode
 from PySide6.QtNetwork import QNetworkInterface
 from . import __version__
 from .history import History
+from .profile import prepare_profile
 from .eq_library import EqLibrary
 from .studio import Chips, DropChoice, FieldChoice, NavigationButton, Swatch, Toggle, theme
 from .stage import BASE, PALETTES, Stage, Meter
 from .media_scenes import DesktopControls
 from .companion import state_signature, Companion, decode_packet, local_ip, query_for
 
-from PySide6.QtCore import Qt, QRect, QSettings, QTimer, Signal, QLockFile, QStandardPaths, QDir
+from PySide6.QtCore import Qt, QRect, QSettings, QTimer, Signal, QLockFile, QStandardPaths
 from PySide6.QtGui import QActionGroup, QColor, QCursor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QSizePolicy, QButtonGroup, QFrame, QGridLayout,
@@ -129,7 +132,12 @@ class Window(QMainWindow):
         self.retry_at = 0.0
         self.reconnect_address = None
         self.reconnecting = False
+        self.quality_started = -45.0
         self.retry_count = 0
+        self.last_control_loss = None
+        self.short_loss_at = None
+        self.yielded_address = None
+        self.output_missing_since = None
         self.pending_mode = None
         self.command_source = None
         self.phone_codec = None
@@ -860,7 +868,13 @@ class Window(QMainWindow):
         reports = self.local.reports()
         if self.local.get_state().connection_state != "CONNECTED":
             self.pc_owner = False
-            self.peer.send("pcLost")
+            # A simultaneous Wi-Fi loss must not erase the last verified
+            # owner's retry. Give the phone time to finish a requested reclaim.
+            self.reconnect_address = self.address.currentText().strip().upper()
+            if self.peer.send("pcLost"):
+                self.retry_at = max(self.retry_at, time.monotonic() + 15)
+            elif self.peer.ws is not None:
+                self.pool.submit(self.peer.ws.close)
             self.owner.setText("耳机设置连接已断开")
             return
         source_changed = reports.get("devices") != self.shared.get("devices")
@@ -895,10 +909,20 @@ class Window(QMainWindow):
     def network_event(self, op, data):
         if self.ending:
             return
-        if op in ("ready", "take", "release", "restore", "idle", "mismatch", "probe", "snapshot", "phone", "command") and isinstance(data, tuple):
+        if op == "audioLog":
+            self.peer.connection_log(data)
+            return
+        if op == "localAudio" and self.yielded_address:
+            self.check_returned_output(data.get("output"))
+        if op in ("ready", "take", "release", "restore", "idle", "mismatch", "probe", "snapshot",
+                  "phone", "command", "qualityChanging") and isinstance(data, tuple):
             ws, data = data
             if ws is not self.peer.ws or not self.peer.online:
                 return
+        if op == "qualityChanging":
+            if self.bt is self.peer.remote and not self.mismatch:
+                self.quality_changing()
+            return
         if op == "stateResult":
             ws, result = data
             if ws is not self.peer.ws or result.get("seq") != self.check_number:
@@ -925,6 +949,8 @@ class Window(QMainWindow):
             if op in ("ready", "snapshot", "phone", "release", "idle"):
                 self.reconnect_address = None
                 self.info.clear()
+            if op in ("snapshot", "phone", "idle", "take", "restore", "release"):
+                self.reset_control_retry()
         if op == "mediaState":
             allowed = ("SBC", "AAC", "LDAC")
             current = data.get("phoneCodec")
@@ -998,7 +1024,7 @@ class Window(QMainWindow):
         elif op in ("ready", "offline"):
             self.clear_pair()
             self.health_ws = None
-            if op == "offline" and self.pc_owner and self.local.get_state().connection_state == "CONNECTED":
+            if op == "offline" and self.pc_owner:
                 self.reconnect_address = self.address.currentText().strip().upper()
             self.pc_owner = False
             self.moving = False
@@ -1105,7 +1131,34 @@ class Window(QMainWindow):
             return self.local.read_setting(key)
         if key == "ambient":
             return self.local.send_command(command)
+        if key == "quality":
+            return self.write_quality(self.local, command)
         return self.local.write_setting(key, command)
+
+    def quality_changing(self):
+        now = time.monotonic()
+        # An Android relay may echo our preflight just before its actual write.
+        if now - self.quality_started < 1:
+            return
+        self.quality_started = now
+        self.controls.audio.quality_changing()
+
+    def write_quality(self, backend, command):
+        if command.payload not in (b"\xe8\x00\x00", b"\xe8\x00\x01"):
+            return False, "连接质量参数无效"
+        if backend is self.local and backend.reports().get("quality", b"")[:1] == command.payload[2:]:
+            # A peer can request the value we already have. Confirm it before
+            # skipping SET, since SET itself can restart Bluetooth audio.
+            ok, message = backend.read_setting("quality")
+            if not ok:
+                return False, message
+            if backend.reports().get("quality", b"")[:1] == command.payload[2:]:
+                return True, "连接质量未更改"
+        self.quality_changing()
+        if backend is self.local and self.pc_owner and self.peer.online:
+            # The headset may drop RFCOMM before the first ACK or readback.
+            self.peer.send("qualityChanging")
+        return backend.write_setting("quality", command)
 
     def remote_result(self, future):
         if self.ending or future.cancelled():
@@ -1144,6 +1197,11 @@ class Window(QMainWindow):
         ws, response, message = outcome
         if self.peer.ws is ws:
             self.peer.send(response)
+            if response == "restoreFailed":
+                # Older phone versions don't finish an unsuccessful restore
+                # with an idle packet. Leave manual takeover available.
+                self.moving = False
+                self.owner.setText("未恢复连接，可重新接管")
             self.info.setText(message)
         self.refresh(force=True)
 
@@ -1297,7 +1355,6 @@ class Window(QMainWindow):
         self.refresh(force=True)
         if link_attempt and self.online and ok and self.bt is self.local:
             self.queue_missing_settings()
-            self.retry_count = 0
             address = self.address.currentText().strip().upper()
             self.prefs.setValue("address", address)
             self.reconnect_address = address if not self.peer.online else None
@@ -1305,7 +1362,8 @@ class Window(QMainWindow):
                 self.nav.button(0).click()
         elif self.reconnecting and not self.online and self.reconnect_address:
             self.retry_count += 1
-            self.retry_at = time.monotonic() + (1, 2, 4, 8, 20)[min(self.retry_count - 1, 4)]
+            delay = (1, 2, 4, 8, 20)[min(self.retry_count - 1, 4)]
+            self.retry_at = max(self.retry_at, time.monotonic() + delay)
             message = "等待蓝牙恢复，将自动重连"
         self.connecting = self.reconnecting = False
         if not ok and not changed and self.online and "ambient" not in backend.received:
@@ -1316,8 +1374,9 @@ class Window(QMainWindow):
                 message = "耳机响应超时，请检查连接"
             elif "different NC/AMB" in message:
                 message = "耳机未确认环境声设置，已按实际状态刷新"
-            self.info.setText("" if ok else message)
-            if not ok and not self.isVisible() and not self.reconnect_address:
+            if not self.yielded_address:
+                self.info.setText("" if ok else message)
+            if not ok and not self.isVisible() and not self.reconnect_address and not self.yielded_address:
                 self.tray.showMessage("XM5 Connect", message, QSystemTrayIcon.Warning)
         pending, self.pending_mode = self.pending_mode, None
         if pending and not changed and self.online and not self.moving:
@@ -1331,9 +1390,12 @@ class Window(QMainWindow):
         if self.peer.online:
             self.request_move("wantPhone" if self.pc_owner else "wantPC")
             return
+        self.reset_control_retry()
         if self.online:
             self.prefs.setValue("resumeDirect", False)
             self.reconnect_address = None
+            self.quality_started = -45.0
+            self.controls.audio.recovery_cancel.set()
             self.submit(self.release)
             return
         address = self.address.currentText().strip().upper()
@@ -1379,6 +1441,7 @@ class Window(QMainWindow):
         if key == "handoff":
             self.toggle_link()
         elif self.waiting_takeover and not self.peer.online and not self.online:
+            self.reset_control_retry()
             self.waiting_takeover = False
             self.reconnecting = True
             self.submit(self.take_and_apply, self.address.currentText().strip().upper(), MODES[key])
@@ -1589,7 +1652,10 @@ class Window(QMainWindow):
             command = setting_command(key, value, 0)
         else:
             command = setting_command(key, value)
-        self.submit(self.bt.write_setting, key, command)
+        if key == "quality":
+            self.submit(self.write_quality, self.bt, command)
+        else:
+            self.submit(self.bt.write_setting, key, command)
 
     def update_switch_button(self):
         mac = self.devices.currentData()
@@ -1664,11 +1730,65 @@ class Window(QMainWindow):
         self.refresh(force=True)
         self.maintain_connection()
 
+    def reset_control_retry(self):
+        self.retry_count = 0
+        self.short_loss_at = None
+        self.yielded_address = None
+        self.output_missing_since = None
+        self.last_control_loss = self.local.last_closed_control
+
+    def check_control_loss(self):
+        closed = self.local.last_closed_control
+        if not closed or closed is self.last_control_loss:
+            return
+        self.last_control_loss = closed
+        address, ended, duration = closed
+        if self.peer.online or self.moving or self.reconnect_address != address:
+            return
+        if duration >= 15:
+            self.reset_control_retry()
+            return
+        if not self.peer.pin:
+            return
+        # Without the LAN link, both apps may repeatedly open RFCOMM and
+        # immediately displace each other. Don't treat a brief handshake as
+        # proof of ownership. The phone can keep control until we coordinate.
+        if self.short_loss_at is None or ended - self.short_loss_at > 60:
+            self.short_loss_at = ended
+            self.retry_at = max(self.retry_at, ended + 6)
+            self.peer.connection_log("control short session; backing off")
+            return
+        self.yielded_address = address
+        self.reconnect_address = None
+        self.output_missing_since = None
+        self.peer.connection_log("control yielded after repeated short sessions")
+        self.info.setText("设置连接反复断开，已暂停自动接管。可手动连接或等待手机协同。")
+
+    def check_returned_output(self, output):
+        # Require a sustained absence, not a transient codec/profile reset.
+        now = time.monotonic()
+        if not output:
+            if self.output_missing_since is None:
+                self.output_missing_since = now
+            return
+        since = self.output_missing_since
+        self.output_missing_since = None
+        if since is None or now - since < 15 or self.peer.online or self.online:
+            return
+        if self.address.currentText().strip().upper() != self.yielded_address:
+            return
+        self.reconnect_address = self.yielded_address
+        self.reset_control_retry()
+        self.retry_at = now + 3
+        self.peer.connection_log("control retry after XM5 output returned")
+        self.refresh(force=True)
+
     def maintain_connection(self):
         if self.ending:
             return
         now = time.monotonic()
         self.check_sync(now)
+        self.check_control_loss()
         if self.busy or self.moving or self.mismatch:
             return
         if not self.online:
@@ -1766,6 +1886,7 @@ class Window(QMainWindow):
 
     def refresh(self, force=False):
         self.report_pc()
+        self.check_control_loss()
         state = self.bt.get_state()
         online = state.connection_state == "CONNECTED"
         reports = self.bt.reports() if online else {}
@@ -1776,10 +1897,12 @@ class Window(QMainWindow):
         if online and not self.online:
             self.info.clear()
             self.next_probe = time.monotonic() + 3
-        elif self.online and not online and not self.moving:
+        elif self.online and not online and not self.moving and not self.yielded_address:
             if self.reconnect_address and not self.peer.online:
-                self.retry_at = time.monotonic() + 1
+                self.retry_at = max(self.retry_at, time.monotonic() + 1)
                 self.info.setText("等待蓝牙恢复，将自动重连")
+            elif time.monotonic() - self.quality_started < 45:
+                self.info.setText("连接质量切换中，正在等待蓝牙重连")
             elif not self.busy:
                 self.info.clear()
         if not online:
@@ -1798,6 +1921,8 @@ class Window(QMainWindow):
         if battery and state.is_charging:
             battery += " 充电中"
         status = ("电脑直连   " + battery) if online else "未连接"
+        if not online and self.yielded_address and not self.peer.online:
+            status = "已暂停自动接管"
         if self.connecting and self.busy:
             status = "正在连接…"
         if online and self.bt is self.peer.remote:
@@ -1821,6 +1946,8 @@ class Window(QMainWindow):
             elif not self.phone_codec and self.last_phone_codec:
                 parts.append("手机上次 " + self.last_phone_codec)
             self.stage_status.setText("  ·  ".join(parts))
+        elif self.yielded_address and not self.peer.online:
+            self.stage_status.setText("控制已让位 · 等待手机协同")
         else:
             self.stage_status.setText(status if self.connecting else "未连接 · 点击连接耳机")
         self.stage_status.setEnabled(not self.busy and not self.moving and not self.mismatch)
@@ -1967,13 +2094,17 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName('XM5 Connect')
     app.setQuitOnLastWindowClosed(False)
-    folder = QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation)
-    QDir().mkpath(folder)
-    lock = QLockFile(folder + "/xm5.lock")
+    try:
+        folder = prepare_profile(Path.home(), Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation)))
+    except (OSError, sqlite3.Error) as error:
+        QMessageBox.critical(None, "XM5 Connect", f"无法准备本地记录，原数据已保留。\n{error}")
+        return 1
+    lock = QLockFile(str(folder / "xm5.lock"))
+    lock.setStaleLockTime(0)
     if not lock.tryLock(0):
         QMessageBox.information(None, "XM5 Connect", "程序已在运行，请从系统托盘打开。")
         return 0
-    prefs = QSettings(folder + "/settings.ini", QSettings.IniFormat)
+    prefs = QSettings(str(folder / "settings.ini"), QSettings.IniFormat)
     try:
         addresses = list(paired_headphones())
     except OSError as error:

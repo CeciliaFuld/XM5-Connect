@@ -54,6 +54,82 @@ class NativeWindowTests(unittest.TestCase):
         self.assertFalse(self.window.busy)
         self.window.refresh(force=True)
 
+    def drop_offline_link(self, duration, *, verified=True):
+        w = self.window
+        address = w.address.currentText().strip().upper()
+        self.bt._address = address
+        self.bt._sock = Mock()
+        self.bt._control_opened_at = time.monotonic() - duration
+        self.bt._state.connection_state = "CONNECTED"
+        if verified:
+            self.bt._reports["ambient"] = bytes.fromhex("010100010c")
+        w.refresh(force=True)
+        self.bt.disconnect()
+        w.refresh()
+
+    def test_two_short_sessions_yield_even_if_the_second_handshake_never_finished(self):
+        w = self.window
+        w.peer.pin = "a" * 64
+        address = w.reconnect_address = w.address.currentText()
+        self.drop_offline_link(1)
+        self.assertGreater(w.retry_at, time.monotonic() + 4)
+        w.refresh(force=True)
+        self.assertIsNone(w.yielded_address)
+        self.drop_offline_link(.2, verified=False)
+        self.assertEqual(w.yielded_address, address)
+        self.assertIsNone(w.reconnect_address)
+        with patch.object(w, "submit") as submit:
+            w.retry_at = 0
+            w.maintain_connection()
+            submit.assert_not_called()
+            w.toggle_link()
+            submit.assert_called_once_with(w.load_settings, address)
+        self.assertIsNone(w.yielded_address)
+
+    def test_stable_link_resets_short_loss_and_only_new_output_session_resumes(self):
+        w = self.window
+        w.peer.pin = "b" * 64
+        address = w.reconnect_address = w.address.currentText()
+        self.drop_offline_link(1)
+        self.drop_offline_link(16)
+        self.drop_offline_link(1)
+        self.assertIsNone(w.yielded_address)
+        self.drop_offline_link(1)
+        w.check_returned_output(False)
+        w.check_returned_output(True)
+        self.assertEqual(w.yielded_address, address)
+        w.check_returned_output(False)
+        w.output_missing_since -= 16
+        w.check_returned_output(True)
+        self.assertEqual(w.reconnect_address, address)
+        self.assertIsNone(w.yielded_address)
+
+    def test_pure_dial_failures_do_not_yield_and_phone_sync_clears_pause(self):
+        w = self.window
+        w.peer.pin = "c" * 64
+        address = w.reconnect_address = w.address.currentText()
+        for _ in range(3):
+            self.bt.disconnect()
+            w.refresh(force=True)
+        self.assertIsNone(w.short_loss_at)
+        self.drop_offline_link(1)
+        self.drop_offline_link(1)
+        self.assertEqual(w.yielded_address, address)
+        w.peer.online = True
+        try:
+            w.network_event("phone", {})
+            self.assertIsNone(w.yielded_address)
+            self.assertIs(w.bt, w.peer.remote)
+        finally:
+            w.peer.online = False
+
+    def test_audio_diagnostics_do_not_enter_media_or_sync(self):
+        w = self.window
+        with patch.object(w.peer, "connection_log") as log, patch.object(w.peer, "send") as send:
+            w.network_event("audioLog", "audio master 30% -> 32%")
+            log.assert_called_once_with("audio master 30% -> 32%")
+            send.assert_not_called()
+
     def test_unsent_delta_is_retried_and_phone_can_request_snapshot(self):
         w = self.window
         w.pc_owner = w.peer.online = True
@@ -183,6 +259,63 @@ class NativeWindowTests(unittest.TestCase):
                 w.network_event(op, {})
             self.assertFalse(w.moving)
         w.peer.online = False
+
+    def test_quality_change_notifies_before_write_and_preserves_offline_retry(self):
+        w = self.window
+        w.peer.ws = Mock()
+        w.pc_owner = w.peer.online = True
+        calls = []
+        try:
+            def write(key, command):
+                calls.append((key, command.payload))
+                self.bt.disconnect()
+                return False, "disconnected before readback"
+
+            def send(op, **fields):
+                calls.append(op)
+                return True
+
+            with patch.object(w.peer, "send", side_effect=send), \
+                    patch.object(self.bt, "write_setting", side_effect=write), \
+                    patch.object(w.controls.audio, "quality_changing") as recover:
+                self.bt._state.connection_state = "CONNECTED"
+                frame = V2Frame(12, 0, b"\xe8\x00\x01")
+                self.assertFalse(w.handle_remote(frame, w.peer.ws)[0])
+                w.report_pc()
+                self.assertEqual(calls, ["qualityChanging", ("quality", frame.payload), "pcLost"])
+                recover.assert_called_once()
+                w.peer.online = False
+                w.network_event("offline", "")
+                self.assertEqual(w.reconnect_address, "AA:BB:CC:DD:EE:FF")
+                self.assertGreater(w.retry_at, time.monotonic())
+                with patch.object(w, "submit") as submit:
+                    w.maintain_connection()
+                    submit.assert_not_called()
+                    w.retry_at = 0
+                    w.maintain_connection()
+                    submit.assert_called_once_with(w.load_settings, w.reconnect_address)
+        finally:
+            w.peer.ws = None
+            w.pc_owner = w.peer.online = False
+
+    def test_only_current_phone_can_schedule_audio_recovery(self):
+        w = self.window
+        w.peer.online = True
+        w.peer.ws = Mock()
+        try:
+            w.network_event("phone", (w.peer.ws, {}))
+            with patch.object(w.controls.audio, "quality_changing") as recover:
+                w.network_event("qualityChanging", (Mock(), {}))
+                recover.assert_not_called()
+                w.network_event("qualityChanging", (w.peer.ws, {}))
+                w.network_event("qualityChanging", (w.peer.ws, {}))
+                recover.assert_called_once()
+            w.moving = True
+            w.after_move(Mock(result=Mock(return_value=(w.peer.ws, "restoreFailed", ""))))
+            self.assertFalse(w.moving)
+        finally:
+            w.peer.ws = None
+            w.peer.online = False
 
     def test_named_eq_edits_only_the_manual_slot_and_survives_fast_switch(self):
         w = self.window

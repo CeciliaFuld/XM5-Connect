@@ -73,6 +73,21 @@ class QQIndex:
         return self.pictures.get(artist + album, (None, None))[1]
 
 
+def is_music_placeholder(image):
+    """Match QQ Music's grey note, including the cutout, after JPEG compression."""
+    if image.width() != image.height():
+        return False
+    for level, points in (
+        (51, ((10, 10), (90, 10), (10, 90), (90, 90), (50, 35), (44, 64), (56, 64))),
+        (91, ((34, 42), (66, 42), (34, 57), (66, 57), (40, 50), (62, 50))),
+    ):
+        for x, y in points:
+            color = image.pixelColor(x * image.width() // 100, y * image.height() // 100)
+            if any(abs(value - level) > 10 for value in color.getRgb()[:3]):
+                return False
+    return True
+
+
 def thumbnail(data):
     if not data or len(data) > 5_000_000:
         return None
@@ -87,7 +102,7 @@ def thumbnail(data):
         return None
     reader.setScaledSize(size.scaled(QSize(200, 200), Qt.KeepAspectRatio))
     image = reader.read()
-    if image.isNull():
+    if image.isNull() or is_music_placeholder(image):
         return None
     for quality in (84, 68, 50, 48):
         if quality == 48:
@@ -126,6 +141,25 @@ class Covers:
         self.offered = {}
         self.retry = {}
         self.address = None
+        self.checked = {}
+
+    def usable(self, path):
+        # Older versions cached the player's temporary note as a permanent cover.
+        try:
+            stat = path.stat()
+            if not 0 < stat.st_size <= 9000:
+                return False
+            stamp = (stat.st_mtime_ns, stat.st_size)
+            if path not in self.checked or self.checked[path][0] != stamp:
+                reader = QImageReader(str(path))
+                size = reader.size()
+                if not (32 <= size.width() <= 200 and 32 <= size.height() <= 200):
+                    return False
+                image = reader.read()
+                self.checked[path] = (stamp, not image.isNull() and not is_music_placeholder(image))
+            return self.checked[path][1]
+        except OSError:
+            return False
 
     def link(self, address):
         self.address = address
@@ -137,7 +171,7 @@ class Covers:
         if not re.fullmatch("[0-9a-f]{64}", key):
             return False
         path = self.folder / (key + ".jpg")
-        if path.exists():
+        if self.usable(path):
             return False
         image = thumbnail(data)
         if not image:
@@ -146,13 +180,14 @@ class Covers:
         if not file.open(QIODevice.WriteOnly) or file.write(image) != len(image) or not file.commit():
             return False
         self.missing.pop(key, None)
+        self.checked.pop(path, None)
         self.offered.pop(key, None)
         return True
 
     def lookup(self, track):
         key = cover_key(track)
         path = self.folder / (key + ".jpg")
-        if path.is_file():
+        if self.usable(path):
             return path
         if track["player"] == "QQ 音乐" and time.monotonic() >= self.missing.get(key, 0):
             self.missing[key] = time.monotonic() + 90

@@ -38,12 +38,49 @@ internal fun mergedHistory(rows: List<ListeningSessionEntity>): List<ListeningSe
     return result
 }
 
-internal suspend fun Xm5Dao.publishHistory(address: String, send: (JSONObject) -> Boolean) {
-    val sent = mutableMapOf<String, Long>()
+private val bluetoothAddress = Regex("(?i)([0-9a-f]{2}:){5}[0-9a-f]{2}")
+
+/** Resolve old multipoint slot IDs for display and sync, leaving Room checkpoints untouched. */
+internal data class HistorySources(
+    val headset: String?,
+    val phoneName: String? = null,
+    val pcName: String? = null
+) {
+    fun resolve(rows: List<ListeningSessionEntity>): List<ListeningSessionEntity> {
+        val history = rows.filter { it.headsetAddress == headset }
+        if (headset == null) return history
+
+        // Only a unique exact name match can identify a slot. Do not assign other devices
+        // by exclusion, and never infer playback from the selected slot.
+        fun uniqueAddress(name: String?): String? {
+            if (name.isNullOrBlank() || name.trim() == "未知来源") return null
+            return history.asSequence().filter {
+                !it.isExample && it.playing == true && it.sourceApp.trim().equals(name.trim(), ignoreCase = true) &&
+                    bluetoothAddress.matches(it.sourceDevice)
+            }.map { it.sourceDevice.uppercase() }.distinct().singleOrNull()
+        }
+        val phone = uniqueAddress(phoneName)
+        val pc = uniqueAddress(pcName)
+        return history.map { row ->
+            if (row.playing != true) return@map row
+            val id = row.sourceDevice.uppercase()
+            when {
+                row.sourceDevice == "PHONE" || (phone != pc && id == phone) ->
+                    row.copy(sourceDevice = "PHONE", sourceApp = "手机")
+                row.sourceDevice == "PC" || (pc != phone && id == pc) ->
+                    row.copy(sourceDevice = "PC", sourceApp = "电脑")
+                else -> row
+            }
+        }
+    }
+}
+
+internal suspend fun Xm5Dao.publishHistory(sources: HistorySources, send: (JSONObject) -> Boolean) {
+    val address = sources.headset ?: return
+    val sent = mutableMapOf<String, Pair<Long, String>>()
     observeAllSessions().collect { rows ->
-        val changes = rows.filter {
-            it.headsetAddress == address && !it.isExample && it.origin != "PC" &&
-                sent[it.id] != it.endTimeMs
+        val changes = sources.resolve(rows).filter {
+            !it.isExample && it.origin != "PC" && sent[it.id] != (it.endTimeMs to it.sourceDevice)
         }
         for (batch in changes.chunked(20)) {
             val payload = JSONArray()
@@ -64,7 +101,7 @@ internal suspend fun Xm5Dao.publishHistory(address: String, send: (JSONObject) -
                     .put("volume",row.averageVolumePercent).put("multi",row.multipointUsed))
             }
             if (!send(JSONObject().put("op","history5").put("address",address).put("rows",payload))) return@collect
-            for (row in batch) sent[row.id] = row.endTimeMs
+            for (row in batch) sent[row.id] = row.endTimeMs to row.sourceDevice
         }
     }
 }

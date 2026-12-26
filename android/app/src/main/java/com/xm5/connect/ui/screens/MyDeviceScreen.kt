@@ -224,6 +224,10 @@ fun MyDeviceScreen(
                         item("connect") {
                             SoundConnectCard {
                                 StudioTitle("连接耳机", onOpenDevicePicker)
+                                if (hasBluetoothPermission) {
+                                    StudioNote(if (state.phoneConnected) "手机蓝牙音频已连接，耳机控制尚未连接。"
+                                        else "手机蓝牙音频未连接")
+                                }
                                 val error = (state.connectionState as? ConnectionState.ERROR)?.message
                                 if (error != null) StudioNote(error)
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -234,6 +238,7 @@ fun MyDeviceScreen(
                                         OutlinedButton(onClick = onOpenDevicePicker) { Text("选择设备") }
                                     }
                                 }
+                                if (hasBluetoothPermission && !state.phoneConnected) BluetoothSettingsButton()
                             }
                         }
                     } else if (ShortcutCardId.EQUALIZER !in cards) {

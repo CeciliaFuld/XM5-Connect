@@ -56,7 +56,9 @@ import com.xm5.connect.voice.VoiceConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -67,7 +69,7 @@ class Xm5ViewModel(application: Application) : AndroidViewModel(application) {
 
     private val session = appContext.sessionPrefs()
     val connectMode = MutableStateFlow(ConnectMode.valueOf(session.getString("mode", "AUTO")!!))
-    private var selected = session.getString("address", null)
+    @Volatile private var selected = session.getString("address", null)
     private var demo = session.getBoolean("demo", false)
     private val phoneConnected = MutableStateFlow(false)
     private var localAdapterName: String? = null
@@ -162,10 +164,14 @@ class Xm5ViewModel(application: Application) : AndroidViewModel(application) {
                     recheckJob?.cancel()
                     streamingPhone.value = null
                     audioConnected = false
-                    session.edit().putBoolean("paused", false).apply()
-                    stopControl()
+                    // A quality SET restarts A2DP. Keep the RFCOMM backoff and
+                    // any in-flight ownership handoff alive during this gap.
+                    if (!lanSyncServer.recoveringQuality && !lanSyncState.value.moving) {
+                        session.edit().putBoolean("paused", false).apply()
+                        stopControl()
+                    }
                     lanSyncServer.clearOfflineOwner()
-                    recheckAudioLink(false)
+                    recheckAudioLink(false, afterDisconnect = true)
                 }
             }
         }
@@ -191,7 +197,7 @@ class Xm5ViewModel(application: Application) : AndroidViewModel(application) {
     val sceneRuleEngine: SceneRuleEngine = SceneRuleEngine(appContext, repository)
 
     // Phase 4: LAN WebSocket Sync & Control Arbitration Server
-    val lanSyncServer: LanSyncServer = LanSyncServer(appContext, repository, real = real,
+    val lanSyncServer: LanSyncServer = LanSyncServer(appContext, repository, real = real, analytics = analyticsRepository,
         address = { selected.takeUnless { demo } },
         eligible = { !demo && selected != null && appContext.canConnect() && !session.getBoolean("paused", false) },
         paused = { session.getBoolean("paused", false) },
@@ -274,17 +280,7 @@ class Xm5ViewModel(application: Application) : AndroidViewModel(application) {
                         connecting = false
                         retryConnection?.cancel()
                     }
-                    is ConnectionState.ERROR -> {
-                        connecting = false
-                        if (connectMode.value == ConnectMode.AUTO && retryConnection?.isActive != true) {
-                            val target = selected
-                            retryConnection = viewModelScope.launch {
-                                kotlinx.coroutines.delay(12000)
-                                if (!released && !lanSyncServer.syncState.value.moving && target == selected &&
-                                    headphoneState.value.connectionState is ConnectionState.ERROR) autoConnect(false)
-                            }
-                        }
-                    }
+                    is ConnectionState.ERROR, ConnectionState.DISCONNECTED -> connecting = false
                     else -> Unit
                 }
                 VoiceAnnouncerManager.setControl(selected.takeIf {
@@ -292,6 +288,56 @@ class Xm5ViewModel(application: Application) : AndroidViewModel(application) {
                         (state.connectionState == ConnectionState.CONNECTED || lanSyncServer.yielded && audioConnected)
                 })
             }
+        }
+        // A2DP broadcasts normally arrive first. If the system misses the
+        // reconnect broadcast, query only this device. Only a confirmed
+        // transition runs the normal control connection policy.
+        viewModelScope.launch {
+            combine(lanSyncServer.qualityRecovery, phoneConnected) { recovery, linked ->
+                recovery.takeUnless { linked }
+            }.distinctUntilChanged().collectLatest { recovery ->
+                val target = recovery?.headset ?: return@collectLatest
+                if (!recovery.pollAudio(selected, System.currentTimeMillis())) return@collectLatest
+                if (!BluetoothAdapter.checkBluetoothAddress(target)) return@collectLatest
+                val device = adapter?.getRemoteDevice(target) ?: return@collectLatest
+                repeat(20) {
+                    kotlinx.coroutines.delay(500L)
+                    if (released || demo || audioConnected || !appContext.canConnect() ||
+                        !recovery.pollAudio(selected, System.currentTimeMillis())) return@collectLatest
+                    if (profile?.getConnectionState(device) == BluetoothProfile.STATE_CONNECTED) {
+                        audioConnected = true
+                        updatePhoneStream()
+                        autoConnect(false)
+                        return@collectLatest
+                    }
+                }
+            }
+        }
+        // A failed handoff can finish in DISCONNECTED after A2DP is already
+        // back. No second Bluetooth broadcast is then guaranteed.
+        viewModelScope.launch {
+            combine(real.state, lanSyncState) { state, link -> state.connectionState to link.moving }
+                .distinctUntilChanged()
+                .collectLatest { (state, moving) ->
+                    if (moving || !started || demo || released || session.getBoolean("paused", false)) return@collectLatest
+                    val target = selected ?: return@collectLatest
+                    if (state == ConnectionState.CONNECTING && lanSyncServer.recoveringQuality) {
+                        // Trying every secure and insecure UUID can outlast the
+                        // entire recovery window. Give the paired PC one turn.
+                        kotlinx.coroutines.delay(14000L)
+                        if (target == selected && !session.getBoolean("paused", false) &&
+                            real.state.value.connectionState == state) lanSyncServer.tryRestoreComputer()
+                        return@collectLatest
+                    }
+                    if (state != real.state.value.connectionState) return@collectLatest
+                    if (state is ConnectionState.ERROR && lanSyncServer.tryRestoreComputer()) return@collectLatest
+                    if (state != ConnectionState.DISCONNECTED && state !is ConnectionState.ERROR) return@collectLatest
+                    if (connectMode.value != ConnectMode.AUTO || retryConnection?.isActive == true) return@collectLatest
+                    retryConnection = viewModelScope.launch {
+                        kotlinx.coroutines.delay(if (lanSyncServer.recoveringQuality) 3500L else 12000L)
+                        if (target == selected) autoConnect(false)
+                    }
+                }
         }
         // Initialize Phase 3 Voice & Dynamic Capsule singletons
         VoiceAnnouncerManager.init(appContext)
@@ -381,9 +427,9 @@ class Xm5ViewModel(application: Application) : AndroidViewModel(application) {
     fun openSession(userOpened: Boolean) {
         if (!appContext.canConnect() || released) return
         val previouslyPaired = appContext.getSharedPreferences("xm5_lan_pair", Context.MODE_PRIVATE).contains("peer")
-        if ((userOpened || previouslyPaired) && !lanStarted && !demo && !session.getBoolean("lanPaused", false)) {
+        if ((userOpened || previouslyPaired) && !demo && !session.getBoolean("lanPaused", false)) {
+            if (!lanStarted) lanSyncServer.restoreOwner()
             lanStarted = true
-            lanSyncServer.restoreOwner()
             lanSyncServer.startServer()
         }
         if (started) {
@@ -423,30 +469,36 @@ class Xm5ViewModel(application: Application) : AndroidViewModel(application) {
 
     private var recheckJob: kotlinx.coroutines.Job? = null
 
-    private fun recheckAudioLink(opened: Boolean) {
+    private fun recheckAudioLink(opened: Boolean, afterDisconnect: Boolean = false) {
         recheckJob?.cancel()
         recheckJob = viewModelScope.launch {
-            for (wait in listOf(0L, 450L, 1200L, 2500L, 5000L)) {
+            for (wait in listOf(0L, 450L, 1200L, 2500L, 5000L, 8000L, 12000L, 15000L)) {
+                // The profile proxy may still expose the old device in this broadcast.
+                if (afterDisconnect && wait == 0L) continue
                 if (wait > 0) kotlinx.coroutines.delay(wait)
                 if (released || demo || selected == null || !appContext.canConnect()) return@launch
-                val devices = profile?.connectedDevices ?: continue
-                if (devices.any { it.address == selected }) {
+                val recovering = lanSyncServer.recoveringQuality
+                if (wait >= 8000L && !recovering) return@launch
+                if (profile?.connectedDevices?.any { it.address == selected } == true) {
                     audioConnected = true
                     updatePhoneStream()
                     autoConnect(opened)
                     return@launch
                 }
+                if (recovering && wait >= 1200L) autoConnect(opened)
             }
         }
     }
 
     private fun canAutoConnect(opened: Boolean): Boolean {
         if (released || demo || connecting || selected == null || !appContext.canConnect()) return false
-        if (lanSyncServer.yielded || lanSyncServer.syncState.value.moving) return false
+        if (lanSyncServer.syncState.value.moving) return false
+        if (lanSyncServer.yielded && !(lanSyncServer.recoveringQuality && lanSyncServer.waitingForComputer)) return false
         val current = real.state.value.connectionState
         if (current == ConnectionState.CONNECTED || current == ConnectionState.CONNECTING ||
             current == ConnectionState.SCANNING) return false
-        return connectMode.value.shouldConnect(opened, audioConnected, session.getBoolean("paused", false))
+        return connectMode.value.shouldConnect(opened, audioConnected, session.getBoolean("paused", false),
+            lanSyncServer.recoveringQuality)
     }
 
     private fun autoConnect(opened: Boolean) {
@@ -454,6 +506,9 @@ class Xm5ViewModel(application: Application) : AndroidViewModel(application) {
         val target = selected ?: return
         automaticDial = viewModelScope.launch {
             if (lanStarted) lanSyncServer.awaitDecision()
+            if (target == selected && lanSyncServer.recoveringQuality && lanSyncServer.waitingForComputer) {
+                lanSyncServer.clearOfflineOwner()
+            }
             if (target == selected && canAutoConnect(opened)) {
                 android.util.Log.i("XM5Link", "automatic phone dial")
                 connect(target, handoff = false, automatic = true)
@@ -472,6 +527,7 @@ class Xm5ViewModel(application: Application) : AndroidViewModel(application) {
         demo = mode == OperationMode.DEMO
         session.edit().putBoolean("demo", demo).apply()
         if (demo) {
+            lanSyncServer.cancelQualityRecovery()
             connecting = false
             audioConnected = false
             VoiceAnnouncerManager.setControl(null)
@@ -500,7 +556,10 @@ class Xm5ViewModel(application: Application) : AndroidViewModel(application) {
         if (!handoff && selected == target && (connecting || real.state.value.connectionState == ConnectionState.CONNECTED)) return
         retryConnection?.cancel()
         VoiceAnnouncerManager.setControl(null)
-        if (target != selected) osCodec.value = AudioCodec.UNKNOWN
+        if (target != selected) {
+            osCodec.value = AudioCodec.UNKNOWN
+            lanSyncServer.cancelQualityRecovery()
+        }
         selected = target
         music.selected.value = target
         analyticsRepository.selectHeadset(target)
@@ -528,6 +587,7 @@ class Xm5ViewModel(application: Application) : AndroidViewModel(application) {
 
     fun disconnect() {
         if (!demo) {
+            lanSyncServer.cancelQualityRecovery()
             session.edit().putBoolean("paused", true).apply()
             lanSyncServer.pauseMirror()
         }
@@ -777,6 +837,7 @@ class Xm5ViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        lanSyncServer.cancelQualityRecovery()
         VoiceAnnouncerManager.canSpeakNotice = null
         VoiceAnnouncerManager.routeNotice = null
         VoiceAnnouncerManager.canForwardAt = null

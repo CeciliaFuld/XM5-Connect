@@ -15,8 +15,10 @@ import com.xm5.connect.voice.VoiceAnnouncerManager
 enum class ConnectMode(val label: String) {
     AUTO("全自动"), OPEN("打开 App 自动连接"), MANUAL("手动连接");
 
-    fun shouldConnect(opened: Boolean, audioConnected: Boolean, paused: Boolean): Boolean =
-        audioConnected && !paused && (this == AUTO || this == OPEN && opened)
+    fun shouldConnect(
+        opened: Boolean, audioConnected: Boolean, paused: Boolean, recoveringQuality: Boolean = false
+    ): Boolean = !paused && (audioConnected || recoveringQuality) &&
+        (this == AUTO || this == OPEN && opened)
 }
 
 internal fun Context.sessionPrefs() = getSharedPreferences("xm5_session", Context.MODE_PRIVATE)
@@ -98,7 +100,11 @@ class ControlService : Service() {
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(open).setOngoing(true).build())
         ControlSession.open(application, false)
-        return START_NOT_STICKY
+        // Allow Android to recreate an active automatic session after a process kill.
+        // Explicit exit still stops the service and sessionStopped() guards restarts.
+        val prefs = sessionPrefs()
+        return if (prefs.getString("mode", "AUTO") == "AUTO" && !prefs.getBoolean("demo", false) &&
+            !prefs.getBoolean("paused", false)) START_STICKY else START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {

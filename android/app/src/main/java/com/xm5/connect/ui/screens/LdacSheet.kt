@@ -34,8 +34,9 @@ internal val HeadphoneState.linkCodec: AudioCodec
 internal val HeadphoneState.linkLabel: String
     get() = when {
         operationMode == OperationMode.DEMO -> codec.labelText()
+        !phoneConnected -> "手机音频未连"
         linkCodec != AudioCodec.UNKNOWN -> "手机 " + linkCodec.labelText()
-        phoneConnected && lastPhoneCodec != AudioCodec.UNKNOWN -> "上次 " + lastPhoneCodec.labelText()
+        lastPhoneCodec != AudioCodec.UNKNOWN -> "上次 " + lastPhoneCodec.labelText()
         else -> "查看编码"
     }
 
@@ -50,6 +51,22 @@ internal fun LdacRow(state: HeadphoneState, open: () -> Unit) {
     }
 }
 
+@Composable
+internal fun BluetoothSettingsButton() {
+    val context = LocalContext.current
+    var settingsUnavailable by remember { mutableStateOf(false) }
+    OutlinedButton(onClick = {
+        try {
+            context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+        } catch (_: ActivityNotFoundException) {
+            settingsUnavailable = true
+        } catch (_: SecurityException) {
+            settingsUnavailable = true
+        }
+    }, modifier = Modifier.fillMaxWidth()) { Text("打开手机蓝牙设置") }
+    if (settingsUnavailable) StudioNote("请从系统设置手动打开蓝牙页面。")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LdacSheet(
@@ -59,13 +76,11 @@ internal fun LdacSheet(
     selectSource: (String) -> Unit,
     dismiss: () -> Unit
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val demo = state.operationMode == OperationMode.DEMO
     val connected = state.connectionState == ConnectionState.CONNECTED || demo
     val quality = state.connectionQualityMode == ConnectionQualityMode.SOUND_QUALITY
     val active = state.linkCodec == AudioCodec.LDAC
-    var settingsUnavailable by remember { mutableStateOf(false) }
     val phoneTarget = state.phoneSourceMac?.takeIf {
         !demo && !state.phoneIsSource && state.received(0x3602) && state.received(0x3601) &&
             state.playbackLockedMac == null && state.connectedDevices.count { d -> d.isConnected } == 2
@@ -117,6 +132,7 @@ internal fun LdacSheet(
             when {
                 !connected -> StudioNote("请先连接耳机")
                 demo -> StudioNote("切换到真机蓝牙后可检查实际编码。")
+                !state.phoneConnected -> StudioNote("耳机控制已连接。要用手机播放，请在手机蓝牙设置中连接 WH-1000XM5。")
                 active && state.codec != AudioCodec.LDAC ->
                     StudioNote("手机已协商 LDAC。双设备连接时，耳机可能报告另一个音源的编码。")
                 active -> Unit
@@ -140,20 +156,11 @@ internal fun LdacSheet(
                         }
                     }, modifier = Modifier.fillMaxWidth()) { Text("切到手机并检查") }
                 }
-                if (state.received(0xE600) && !quality && !active) {
+                if (state.phoneConnected && state.received(0xE600) && !quality && !active) {
                     Button(onClick = { setQuality(ConnectionQualityMode.SOUND_QUALITY) },
                         modifier = Modifier.fillMaxWidth()) { Text("切换至声音质量优先") }
                 } else {
-                    OutlinedButton(onClick = {
-                        try {
-                            context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-                        } catch (_: ActivityNotFoundException) {
-                            settingsUnavailable = true
-                        } catch (_: SecurityException) {
-                            settingsUnavailable = true
-                        }
-                    }, modifier = Modifier.fillMaxWidth()) { Text("打开手机蓝牙设置") }
-                    if (settingsUnavailable) StudioNote("请从系统设置手动打开蓝牙页面。")
+                    BluetoothSettingsButton()
                 }
                 TextButton(enabled = !checking, onClick = {
                     scope.launch {

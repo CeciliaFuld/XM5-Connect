@@ -8,6 +8,18 @@ import org.json.JSONObject
 
 data class Song(val title: String, val artist: String, val album: String, val player: String)
 
+// Keep in sync with desktop/music.py. Match the player only, never track metadata.
+private val potPlayer = Regex(
+    """(?:(?:(?:com|net)\.)?(?:daum|kakao)(?:\.android)?\.?)?potplayer(?:mini)?(?:x?(?:32|64|86)(?:bit)?)?"""
+)
+private val playerSeparators = Regex("[ ()_-]")
+
+internal fun isPotPlayer(player: String): Boolean {
+    val name = player.substringAfterLast('\\').substringAfterLast('/').substringAfterLast('!')
+        .trim().lowercase().removeSuffix(".exe")
+    return potPlayer.matches(name.replace(playerSeparators, ""))
+}
+
 // In QQ Music Bluetooth lyric mode TITLE is a lyric line and ARTIST is
 // "track-artist". Never split a hyphenated artist on that evidence alone.
 internal fun Song.qqTrack(albumArtist: String = ""): Song? {
@@ -34,6 +46,12 @@ data class MusicPlay(
 interface MusicDao {
     @Query("SELECT * FROM music_plays WHERE address = :address AND id = :id LIMIT 1")
     suspend fun byId(address: String, id: String): MusicPlay?
+
+    @Query("""SELECT DISTINCT title, artist, album, player FROM music_plays
+        WHERE artist = :artist AND album != '' AND
+        ((:album != '' AND album = :album AND title != :title) OR (:album = '' AND title = :title))
+        LIMIT 32""")
+    suspend fun relatedCovers(title: String, artist: String, album: String): List<Song>
 
     @Query("SELECT * FROM music_plays WHERE address = :address ORDER BY startMs DESC, id DESC")
     fun observe(address: String): Flow<List<MusicPlay>>
@@ -92,7 +110,8 @@ internal class MusicRecorder {
     private var lastDuration = 0L
     private var lyricMode = false
 
-    fun sample(address: String?, raw: Song?, now: Long, duration: Long = 0, albumArtist: String = ""): MusicPlay? {
+    fun sample(address: String?, metadata: Song?, now: Long, duration: Long = 0, albumArtist: String = ""): MusicPlay? {
+        val raw = metadata?.takeUnless { isPotPlayer(it.player) }
         var old = current
         val gap = now - lastSample !in 0L..3500L
         val previous = lastRaw
@@ -130,7 +149,7 @@ internal class MusicRecorder {
 internal suspend fun MusicDao.publishMusic(address: String, send: (JSONObject) -> Boolean) {
     val sent = mutableMapOf<String, MusicPlay>()
     phonePlays(address).collect { rows ->
-        val changed = rows.filter { sent[it.id] != it }
+        val changed = rows.filter { sent[it.id] != it && !isPotPlayer(it.song.player) }
         for (batch in changed.chunked(4)) {
             val payload = JSONArray()
             for (play in batch) {
@@ -152,9 +171,21 @@ internal fun pcMusic(row: JSONObject, address: String): MusicPlay? {
         end > System.currentTimeMillis() + 60000) return null
     val song = Song(row.optString("title").trim().take(120), row.optString("artist").take(100),
         row.optString("album").take(100), row.optString("player").trim().take(64))
-    if (song.title.isEmpty() || song.player.isEmpty()) return null
+    if (song.title.isEmpty() || song.player.isEmpty() || isPotPlayer(song.player)) return null
     return MusicPlay(id, address, "PC", start, end, song)
 }
+
+// Gaps caused by announcements belong to the same display row, never to played time.
+private const val RECENT_GAP_MS = 30_000L
+
+data class RecentPlay(
+    val address: String,
+    val source: String,
+    val song: Song,
+    val startMs: Long,
+    val endMs: Long,
+    val playedMs: Long
+)
 
 data class MusicReport(
     val count: Int,
@@ -162,7 +193,7 @@ data class MusicReport(
     val sources: List<Pair<String, Long>>,
     val songs: List<Pair<Song, Long>>,
     val artists: List<Pair<String, Long>>,
-    val recent: List<MusicPlay>
+    val recent: List<RecentPlay>
 ) {
     fun summary(): String = buildString {
         appendLine("$count 首 · " + usageTime(totalMs))
@@ -180,13 +211,13 @@ fun musicReport(plays: List<MusicPlay>, start: Long, now: Long): MusicReport {
     val songs = mutableMapOf<Pair<String, String>, Long>()
     val labels = mutableMapOf<Pair<String, String>, Song>()
     val artists = mutableMapOf<String, Long>()
-    val recent = mutableListOf<MusicPlay>()
+    val recent = mutableListOf<RecentPlay>()
     var limit = now
     for (play in plays.sortedWith(compareByDescending<MusicPlay> { it.startMs }.thenByDescending { it.id })) {
+        if (isPotPlayer(play.song.player)) continue
         val begin = maxOf(start, play.startMs)
         val end = minOf(limit, play.endMs)
         if (begin >= end) continue
-        limit = begin
         val time = end - begin
         val song = play.song
         val key = song.title.lowercase() to song.artist.lowercase()
@@ -196,9 +227,17 @@ fun musicReport(plays: List<MusicPlay>, start: Long, now: Long): MusicReport {
         sources[source] = (sources[source] ?: 0L) + time
         if (song.artist.isNotBlank()) artists[song.artist] = (artists[song.artist] ?: 0L) + time
         val next = recent.lastOrNull()
-        if (next != null && next.startMs == end && next.source == play.source && next.song == song) {
-            recent[recent.lastIndex] = next.copy(startMs = begin)
-        } else if (recent.size < 10) recent.add(play.copy(startMs = begin, endMs = end))
+        // After filling ten rows, never merge across a track outside the visible list.
+        if (next != null && next.startMs == limit && limit - end <= RECENT_GAP_MS &&
+            next.address == play.address && next.source == play.source &&
+            next.song.player == song.player && next.song.album == song.album &&
+            next.song.title.equals(song.title, ignoreCase = true) &&
+            next.song.artist.equals(song.artist, ignoreCase = true)) {
+            recent[recent.lastIndex] = next.copy(startMs = begin, playedMs = next.playedMs + time)
+        } else if (recent.size < 10) {
+            recent.add(RecentPlay(play.address, play.source, song, begin, end, time))
+        }
+        limit = begin
     }
     return MusicReport(songs.size, songs.values.sum(), sources.toList().sortedByDescending { it.second },
         songs.toList().sortedByDescending { it.second }.take(5).map { labels.getValue(it.first) to it.second },

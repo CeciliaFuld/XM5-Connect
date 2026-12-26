@@ -1,6 +1,8 @@
 package com.xm5.connect.sync
 
 import com.xm5.connect.data.Xm5Database
+import com.xm5.connect.data.AnalyticsRepository
+import com.xm5.connect.data.HistorySources
 import com.xm5.connect.data.publishHistory
 import com.xm5.connect.data.pcMusic
 import com.xm5.connect.data.publishMusic
@@ -12,6 +14,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.LinkProperties
 import com.xm5.connect.bluetooth.RealXm5Repository
+import com.xm5.connect.sessionPrefs
 import com.xm5.connect.model.ConnectionState
 import org.json.JSONObject
 import kotlinx.coroutines.delay
@@ -63,6 +66,13 @@ data class LanSyncState(
 
 internal enum class LinkDecision { MIRROR_PC, FINISH_PC, KEEP_PHONE, RECOVER_PHONE }
 
+internal data class QualityRecovery(val headset: String?, val startedAt: Long, val triedPc: Boolean = false) {
+    fun active(target: String?, now: Long) =
+        headset != null && headset == target && now - startedAt in 0L until 45_000L
+
+    fun pollAudio(target: String?, now: Long) = active(target, now) && now - startedAt < 10_000L
+}
+
 internal fun decideLink(
     pcReady: Boolean, pcConnecting: Boolean, phoneReady: Boolean, yielded: Boolean, canRecover: Boolean
 ): LinkDecision = when {
@@ -83,7 +93,8 @@ class LanSyncServer(
     private val paused: () -> Boolean = { false },
     private val releasePhone: () -> Unit = {},
     private val connectPhone: () -> Unit = {},
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val analytics: AnalyticsRepository? = null
 ) {
 
     companion object {
@@ -91,6 +102,48 @@ class LanSyncServer(
     }
 
     private val pairing = context?.getSharedPreferences("xm5_lan_pair", Context.MODE_PRIVATE)
+    private val sessionPrefs = context?.sessionPrefs()
+    private val recovery = MutableStateFlow(QualityRecovery(
+        sessionPrefs?.getString("qualityHeadset", null),
+        sessionPrefs?.getLong("qualityTime", 0L) ?: 0L,
+        sessionPrefs?.getBoolean("qualityTriedPc", false) ?: false
+    ))
+    internal val qualityRecovery = recovery.asStateFlow()
+
+    init {
+        real?.onQualityChanging = {
+            beginQualityRecovery()
+            sendFeature(JSONObject().put("op", "qualityChanging"))
+        }
+    }
+
+    val recoveringQuality: Boolean
+        get() = recovery.value.active(address(), System.currentTimeMillis())
+
+    // Keep the short window across an OS restart of the foreground service.
+    // Only reconnect and read state. Never persist or replay the requested value.
+    @Synchronized private fun beginQualityRecovery() {
+        val target = address() ?: return
+        recovery.value = QualityRecovery(target, System.currentTimeMillis())
+        sessionPrefs?.edit()?.putString("qualityHeadset", target)?.putLong("qualityTime", recovery.value.startedAt)
+            ?.remove("qualityTriedPc")?.apply()
+    }
+
+    @Synchronized fun cancelQualityRecovery() {
+        recovery.value = QualityRecovery(null, 0L)
+        sessionPrefs?.edit()?.remove("qualityHeadset")?.remove("qualityTime")?.remove("qualityTriedPc")?.apply()
+    }
+
+    @Synchronized fun tryRestoreComputer(): Boolean {
+        if (!bound || !negotiated.value || boundAddress != address() || syncState.value.moving ||
+            !recoveringQuality || recovery.value.triedPc || yielded ||
+            real?.state?.value?.connectionState == ConnectionState.CONNECTED) return false
+        recovery.value = recovery.value.copy(triedPc = true)
+        sessionPrefs?.edit()?.putBoolean("qualityTriedPc", true)?.apply()
+        transfer(ControlHolder.PC, recovering = true)
+        return true
+    }
+
     private val negotiated = MutableStateFlow(false)
     private val _syncState = MutableStateFlow(
         LanSyncState(
@@ -395,10 +448,13 @@ class LanSyncServer(
             } == true
             if (!bound || session != linkId) return@launch
             if (ready) phoneState() else {
-                withContext(Dispatchers.Main) { releasePhone() }
-                _syncState.update { it.copy(moving = false) }
-                if (restorePc) transfer(ControlHolder.PC, true)
-                else { phoneState(); status("恢复失败，请手动重试") }
+                withContext(Dispatchers.Main) {
+                    if (!bound || session != linkId) return@withContext
+                    releasePhone()
+                    _syncState.update { it.copy(moving = false) }
+                    if (restorePc) transfer(ControlHolder.PC, true)
+                    else if (!tryRestoreComputer()) { phoneState(); status("恢复失败，请手动重试") }
+                }
             }
         }
     }
@@ -453,6 +509,7 @@ class LanSyncServer(
         }
         if (!bound || boundAddress != address()) return
         when (op) {
+            "qualityChanging" -> if (yielded && !syncState.value.moving) beginQualityRecovery()
             "checkState" -> {
                 val current = syncState.value
                 val result = JSONObject().put("op", "stateResult").put("seq", msg.optLong("seq"))
@@ -491,7 +548,8 @@ class LanSyncServer(
                     if (msg.optBoolean("music")) launch {
                         database.musicDao().publishMusic(headset) { session == linkId && sendFeature(it) }
                     }
-                    database.xm5Dao().publishHistory(headset) { session == linkId && sendFeature(it) }
+                    val sources = analytics?.bindComputer(headset, msg.optString("pcName")) ?: HistorySources(headset)
+                    database.xm5Dao().publishHistory(sources) { session == linkId && sendFeature(it) }
                 }
             }
             "coverCheck", "coverData" -> {
@@ -545,7 +603,9 @@ class LanSyncServer(
             "restoreFailed" -> {
                 if (!syncState.value.moving || !yielded) return
                 move?.cancel()
-                _syncState.update { it.copy(active = false, moving = false) }
+                yielded = false
+                pairing?.edit()?.remove("pcHeadset")?.apply()
+                phoneState()
                 status("恢复失败，请手动重试")
             }
             "pcLost" -> {
@@ -554,7 +614,7 @@ class LanSyncServer(
                     real?.endMirror()
                     pairing?.edit()?.remove("pcHeadset")?.apply()
                     _syncState.update { it.copy(active = false) }
-                    if (eligible()) reclaim(false) else status("电脑已失去设置连接")
+                    if (eligible() || recoveringQuality) reclaim(false) else status("电脑已失去设置连接")
                 }
             }
             "done" -> if (yielded) pending[msg.optLong("id", -1)]?.complete(msg.optBoolean("ok"))

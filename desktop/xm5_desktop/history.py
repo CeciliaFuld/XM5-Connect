@@ -2,6 +2,7 @@
 from collections import defaultdict
 from datetime import datetime, timedelta
 import json
+import socket
 from pathlib import Path
 import sqlite3
 from .studio import DropChoice
@@ -80,6 +81,8 @@ def phone_row(row):
 
 
 def duration(ms):
+    if 0 < ms < 1000:
+        return "不足 1 秒"
     sec = ms // 1000
     return f"{sec//3600} 小时 {sec//60%60} 分 {sec%60} 秒" if sec >= 3600 else f"{sec//60} 分 {sec%60} 秒"
 
@@ -233,7 +236,7 @@ class SongLine(QWidget):
         self.title.set_line(track["title"])
         self.subtitle.set_line(detail)
         self.art.setToolTip(track["album"])
-        self.time.setText(f"{elapsed//60000}:{elapsed//1000%60:02d}")
+        self.time.setText("不足 1 秒" if 0 < elapsed < 1000 else f"{elapsed//60000}:{elapsed//1000%60:02d}")
 
 
 class History:
@@ -374,7 +377,11 @@ class History:
         self.link = None
         self.sent_at = now_ms()
         self.music.link = None
-        self.requested = self.w.peer.send("historyOpen5", music=True)
+        try:
+            pc_name = socket.gethostname()
+        except OSError:
+            pc_name = ""
+        self.requested = self.w.peer.send("historyOpen5", music=True, pcName=pc_name)
 
     def network(self, op, msg):
         if op == "thumbnail":

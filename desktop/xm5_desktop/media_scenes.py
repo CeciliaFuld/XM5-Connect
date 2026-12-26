@@ -50,6 +50,7 @@ class DesktopControls:
         self.timer.start()
 
     def change_device(self, value):
+        self.audio.recovery_cancel.set()
         self.audio.mac = value.replace(":", "").upper()
         self.audio.speech_cancel.set()
 
@@ -143,7 +144,7 @@ class DesktopControls:
             self.volume.blockSignals(False)
             self.vol_label.setText(f"{self.volume.value()}%" if valid else "—")
         active = state.get("active")
-        self.route.setText({"PC":"电脑播报时，其他应用的音量临时降至原来的 20%，结束后自动恢复。",
+        self.route.setText({"PC":"电脑播报时，仅将识别到的音乐播放器临时调至原音量的 20%，结束后恢复。",
                             "PHONE":"手机正在播放，由手机朗读。",
                             "IDLE":"两端空闲，默认由手机朗读。"}.get(active,"协同未就绪或音源未知，电脑不接收播报。"))
         output = self.local.get("output",False)

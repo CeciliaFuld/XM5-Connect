@@ -9,6 +9,20 @@ from .sync_protocol import now_ms
 from .artwork import cover_key
 
 
+# Match only the player identity. Historical rows use the executable stem,
+# while live SMTC sessions may give us a path or an app ID.
+_POTPLAYER = re.compile(
+    r"(?:(?:(?:com|net)\.)?(?:daum|kakao)(?:\.android)?\.?)?"
+    r"potplayer(?:mini)?(?:x?(?:32|64|86)(?:bit)?)?"
+)
+
+
+def is_potplayer(player):
+    name = player.replace("\\", "/").rsplit("/", 1)[-1].rsplit("!", 1)[-1]
+    name = name.strip().casefold().removesuffix(".exe")
+    return _POTPLAYER.fullmatch(re.sub(r"[ ()_-]", "", name)) is not None
+
+
 def aligned(play):
     offset = play.get("offsetMs", 0)
     return dict(play, start=play["start"] + offset, end=play["end"] + offset)
@@ -46,11 +60,13 @@ class MusicLog:
             self.db.executemany("""INSERT INTO music VALUES(?,?,?,?)
                 ON CONFLICT(address,id) DO UPDATE SET stop=excluded.stop,payload=excluded.payload
                 WHERE excluded.stop >= music.stop""",
-                [(address, p["id"], p["end"], json.dumps(p, ensure_ascii=False)) for p in plays])
+                [(address, p["id"], p["end"], json.dumps(p, ensure_ascii=False))
+                 for p in plays if not is_potplayer(p["player"])])
 
     def read(self, address):
-        return [json.loads(data) for data, in self.db.execute(
-            "SELECT payload FROM music WHERE address=?", (address,))]
+        rows = self.db.execute("SELECT payload FROM music WHERE address=?", (address,))
+        plays = (json.loads(data) for data, in rows)
+        return [play for play in plays if not is_potplayer(play["player"])]
 
     def connect(self, address, offset, send):
         self.link, self.offset, self.send = address, offset, send
@@ -65,6 +81,8 @@ class MusicLog:
                 break
 
     def sample(self, address, track, now):
+        if track and is_potplayer(track["player"]):
+            track = None
         old = self.current
         gap = not 0 <= now - self.last_sample <= 3500
         end = self.last_sample if gap else now
@@ -90,6 +108,9 @@ class MusicLog:
         return True
 
 
+RECENT_GAP_MS = 30_000
+
+
 def music_summary(plays, start, end):
     tracks = {}
     sources = defaultdict(int)
@@ -99,11 +120,13 @@ def music_summary(plays, start, end):
     recent = []
     limit = end
     for p in sorted(map(aligned, plays), key=lambda p: (p["start"], p["id"]), reverse=True):
+        if is_potplayer(p["player"]):
+            continue
         begin = max(start, p["start"])
-        elapsed = min(limit, p["end"]) - begin
+        finish = min(limit, p["end"])
+        elapsed = finish - begin
         if elapsed <= 0:
             continue
-        limit = begin
         source = "电脑" if p["source"] == "PC" else "手机"
         player = source + " · " + p["player"]
         sources[player] += elapsed
@@ -113,11 +136,14 @@ def music_summary(plays, start, end):
         songs[key] += elapsed
         if p["artist"]:
             artists[p["artist"]] += elapsed
-        if recent and recent[-1]["start"] == begin + elapsed and recent[-1]["key"] == (key, player, p["album"]):
+        # Only adjacent plays can merge, even once the ten visible rows are full.
+        if (recent and recent[-1]["start"] == limit and limit - finish <= RECENT_GAP_MS
+                and recent[-1]["key"] == (key, player, p["album"])):
             recent[-1]["start"] = begin
             recent[-1]["time"] += elapsed
         elif len(recent) < 10:
             recent.append(dict(start=begin, time=elapsed, key=(key, player, p["album"]), track=p))
+        limit = begin
     return tracks, sources, artists, songs, names, recent
 
 
